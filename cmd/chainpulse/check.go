@@ -12,12 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const (
-	defaultTimeout = 10 * time.Second
-
-	// singleRPCName labels the endpoint checked with --rpc.
-	singleRPCName = "No name"
-)
+// singleRPCName labels the endpoint checked with --rpc.
+const singleRPCName = "No name"
 
 type SuccessResult struct {
 	RPCName        string
@@ -122,6 +118,9 @@ type checkOptions struct {
 	rpcURL     string
 	configPath string
 	timeout    time.Duration
+
+	// timeoutSet reports whether --timeout was given explicitly.
+	timeoutSet bool
 }
 
 const checkLong = `Check one or more EVM RPC endpoints.
@@ -150,14 +149,15 @@ func newCheckCmd(checkRPC RPCCheckFunc) *cobra.Command {
 		Example: checkExample,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCheck(opts, checkRPC, cmd.OutOrStdout())
+			opts.timeoutSet = cmd.Flags().Changed("timeout")
+			return runCheck(opts, checkRPC, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 
 	flags := cmd.Flags()
 	flags.StringVar(&opts.rpcURL, "rpc", "", "EVM JSON-RPC endpoint URL to check")
 	flags.StringVar(&opts.configPath, "config", "", "path to a ChainPulse YAML config file")
-	flags.DurationVar(&opts.timeout, "timeout", defaultTimeout, "RPC request timeout when using --rpc")
+	flags.DurationVar(&opts.timeout, "timeout", config.DefaultTimeout, "RPC request timeout when using --rpc")
 
 	cmd.MarkFlagsOneRequired("rpc", "config")
 	cmd.MarkFlagsMutuallyExclusive("rpc", "config")
@@ -165,10 +165,13 @@ func newCheckCmd(checkRPC RPCCheckFunc) *cobra.Command {
 	return cmd
 }
 
-// runCheck runs the check command and writes results to stdout. It returns
-// errUnhealthy when any RPC failed or is lagging.
-func runCheck(opts checkOptions, checkRPC RPCCheckFunc, stdout io.Writer) error {
+// runCheck runs the check command, writing results to stdout and warnings
+// to stderr. It returns errUnhealthy when any RPC failed or is lagging.
+func runCheck(opts checkOptions, checkRPC RPCCheckFunc, stdout, stderr io.Writer) error {
 	if opts.configPath != "" {
+		if opts.timeoutSet {
+			fmt.Fprintln(stderr, "Warning: --timeout is ignored with --config; set timeout in the config file")
+		}
 		return runConfigCheck(opts.configPath, checkRPC, stdout)
 	}
 
@@ -177,8 +180,16 @@ func runCheck(opts checkOptions, checkRPC RPCCheckFunc, stdout io.Writer) error 
 		return errors.New("--rpc or --config is required")
 	}
 
+	if err := config.ValidateRPCURL(opts.rpcURL); err != nil {
+		return fmt.Errorf("--rpc %w", err)
+	}
+
 	if opts.timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
+	}
+
+	if opts.timeout > config.MaxTimeout {
+		return fmt.Errorf("--timeout must be at most %s", config.MaxTimeout)
 	}
 
 	data, err := checkRPC(opts.rpcURL, opts.timeout, singleRPCName)

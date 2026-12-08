@@ -164,17 +164,36 @@ The values above are illustrative.
 
 ### Configuration options
 
-| Option                | Description                    | Default                   |
-| --------------------- | ------------------------------ | ------------------------- |
-| `timeout`             | Timeout for each RPC check     | Required in configuration |
-| `block_lag_threshold` | Maximum acceptable block lag   | `3`                       |
-| `rpcs`                | List of RPC endpoints to check | At least one required     |
-| `rpcs[].name`         | Unique name for an endpoint    | Required                  |
-| `rpcs[].url`          | Endpoint URL                   | Required                  |
+| Option                | Description                                   | Default               |
+| --------------------- | --------------------------------------------- | --------------------- |
+| `timeout`             | Timeout for each RPC check, such as `5s`      | `10s`                 |
+| `block_lag_threshold` | Maximum acceptable block lag, in blocks       | `3`                   |
+| `rpcs`                | List of RPC endpoints to check                | At least one required |
+| `rpcs[].name`         | Unique name for an endpoint                   | Required              |
+| `rpcs[].url`          | Endpoint URL, using `http` or `https`         | Required              |
 
 The lag threshold is measured in blocks. A threshold of `3` means that an endpoint may be up to three blocks behind the highest block reported by successful endpoints on the same chain and still be considered healthy. An explicit threshold of `0` is supported.
 
-Configuration validation rejects nonpositive timeouts, empty RPC lists, empty names or URLs, and duplicate RPC names.
+### Configuration validation
+
+ChainPulse validates the whole file before checking any RPC, and reports every problem it finds at once:
+
+- `timeout` must be a duration with a unit, such as `5s` or `500ms`, greater than zero and at most `10m`. A bare number such as `5` is rejected rather than read as nanoseconds.
+- `block_lag_threshold` must be a whole number of blocks, `0` or greater.
+- `rpcs` must list at least one endpoint. Each needs a non-empty `name`, unique within the file, and a `url` that uses `http` or `https` and includes a host. Leading and trailing spaces are ignored.
+- Unknown options, such as a misspelled `block_lag_treshold`, are rejected.
+
+Error messages never include RPC URLs, which often contain API keys. For example:
+
+```text
+Error: loading config: chainpulse.yaml: invalid configuration:
+  - timeout must be greater than zero
+  - rpcs[0] (ethereum): url must use http or https, got "wss"
+  - rpcs[1] (ethereum): duplicate name, also used by rpcs[0]
+Run 'chainpulse check --help' for usage.
+```
+
+The `--rpc` flag is validated the same way. `--timeout` applies only to `--rpc`; with `--config`, ChainPulse prints a warning and uses the timeout from the file.
 
 ## Block lag detection
 

@@ -386,7 +386,7 @@ rpcs:
 		}, nil
 	}
 
-	got, _, _ := runCLI(t, fakeChecker, "check", "--config", configPath, "--timeout", "1s")
+	got, _, stderr := runCLI(t, fakeChecker, "check", "--config", configPath, "--timeout", "1s")
 
 	if got != 0 {
 		t.Fatalf("exit code = %d, want 0", got)
@@ -398,6 +398,48 @@ rpcs:
 			receivedTimeout,
 			7*time.Second,
 		)
+	}
+
+	want := "Warning: --timeout is ignored with --config; set timeout in the config file\n"
+	if stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+func TestCheckWithRPC_ConfigDefaultTimeout(t *testing.T) {
+	configPath := writeTestConfig(t, `
+rpcs:
+  - name: eth-a
+    url: https://eth-a.example.com
+`)
+
+	var receivedTimeout time.Duration
+
+	fakeChecker := func(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+		receivedTimeout = timeout
+		return &SuccessResult{RPCName: name, ChainID: 1, BlockNumber: 100}, nil
+	}
+
+	code, _, stderr := runCLI(t, fakeChecker, "check", "--config", configPath)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	if receivedTimeout != config.DefaultTimeout {
+		t.Errorf("timeout = %v, want default %v", receivedTimeout, config.DefaultTimeout)
+	}
+
+	if stderr != "" {
+		t.Errorf("expected no warning without --timeout, got %q", stderr)
+	}
+}
+
+func TestCheck_InvalidURLErrorDoesNotLeakURL(t *testing.T) {
+	_, _, stderr := runCLI(t, noRPCCalls(t), "check", "--rpc", "wss://rpc.example.com/s3cr3t-api-key")
+
+	if strings.Contains(stderr, "s3cr3t-api-key") {
+		t.Errorf("error output leaks the URL: %q", stderr)
 	}
 }
 
@@ -441,8 +483,8 @@ func TestCheckSingleRPC_DefaultTimeout(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
 	}
 
-	if gotTimeout != defaultTimeout {
-		t.Errorf("timeout = %v, want %v", gotTimeout, defaultTimeout)
+	if gotTimeout != config.DefaultTimeout {
+		t.Errorf("timeout = %v, want %v", gotTimeout, config.DefaultTimeout)
 	}
 }
 

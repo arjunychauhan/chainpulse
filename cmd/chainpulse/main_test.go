@@ -232,6 +232,27 @@ func TestCheckFlagErrors(t *testing.T) {
 			wantErr: "--timeout must be greater than zero",
 		},
 		{
+			name:    "timeout too long",
+			args:    []string{"check", "--rpc", "https://example.com", "--timeout", "11m"},
+			wantErr: "--timeout must be at most 10m0s",
+		},
+		{
+			name:    "rpc without scheme",
+			args:    []string{"check", "--rpc", "localhost:8545"},
+			wantErr: "--rpc must start with http:// or https://",
+		},
+		{
+			name:    "rpc with unsupported scheme",
+			args:    []string{"check", "--rpc", "wss://rpc.example.com/secret-key"},
+			wantErr: `--rpc must use http or https, got "wss"`,
+		},
+		{
+			name: "invalid config",
+			args: []string{"check", "--config", writeTestConfig(t, "timeout: 5\nrpcs:\n  - name: eth\n    url: ftp://example.com\n")},
+			wantErr: "invalid configuration:\n" +
+				"  - line 1: \"5\" is not a valid duration; use a value with a unit, such as 5s or 500ms",
+		},
+		{
 			name:    "positional argument",
 			args:    []string{"check", "https://example.com"},
 			wantErr: `unknown command "https://example.com"`,
