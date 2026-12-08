@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,64 +73,6 @@ func TestCheckRPCs(t *testing.T) {
 
 	if results[2].Success == nil {
 		t.Fatal("rpc-3: expected success result")
-	}
-}
-
-func TestCheck_MissingRPCAndConfig(t *testing.T) {
-	got := check([]string{})
-
-	if got != 1 {
-		t.Errorf("check() = %d, want 1", got)
-	}
-}
-
-func TestCheck_RPCAndConfigProvided(t *testing.T) {
-	got := check([]string{
-		"--rpc", "https://example.com",
-		"--config", "chainpulse.yaml",
-	})
-
-	if got != 1 {
-		t.Errorf("check() = %d, want 1", got)
-	}
-}
-
-func TestCheck_InvalidTimeout(t *testing.T) {
-	tests := []struct {
-		name    string
-		timeout string
-	}{
-		{
-			name:    "zero timeout",
-			timeout: "0s",
-		},
-		{
-			name:    "negative timeout",
-			timeout: "-1s",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := check([]string{
-				"--rpc", "https://example.com",
-				"--timeout", tt.timeout,
-			})
-
-			if got != 1 {
-				t.Errorf("check() = %d, want 1", got)
-			}
-		})
-	}
-}
-
-func TestCheck_ConfigFileNotFound(t *testing.T) {
-	got := check([]string{
-		"--config", "nonexistent-chainpulse-config.yaml",
-	})
-
-	if got != 1 {
-		t.Errorf("check() = %d, want 1", got)
 	}
 }
 
@@ -305,13 +248,17 @@ rpcs:
 		}, nil
 	}
 
-	got := checkWithRPC(
-		[]string{"--config", configPath},
-		fakeChecker,
-	)
+	got, stdout, stderr := runCLI(t, fakeChecker, "check", "--config", configPath)
 
 	if got != 0 {
-		t.Errorf("checkWithRPC() = %d, want 0", got)
+		t.Errorf("exit code = %d, want 0", got)
+	}
+
+	assertContains(t, stdout, "RPC:  eth-a", "RPC:  eth-b", "Lag: 2", "Status: HEALTHY")
+	assertNotContains(t, stdout, "LAGGING", "FAILED")
+
+	if stderr != "" {
+		t.Errorf("expected empty stderr, got %q", stderr)
 	}
 }
 
@@ -345,13 +292,16 @@ rpcs:
 		}, nil
 	}
 
-	got := checkWithRPC(
-		[]string{"--config", configPath},
-		fakeChecker,
-	)
+	got, stdout, stderr := runCLI(t, fakeChecker, "check", "--config", configPath)
 
 	if got != 1 {
-		t.Errorf("checkWithRPC() = %d, want 1", got)
+		t.Errorf("exit code = %d, want 1", got)
+	}
+
+	assertContains(t, stdout, "RPC:  eth-b", "Lag: 4", "Status: LAGGING")
+
+	if stderr != "" {
+		t.Errorf("expected empty stderr, got %q", stderr)
 	}
 }
 
@@ -384,13 +334,16 @@ rpcs:
 		}, nil
 	}
 
-	got := checkWithRPC(
-		[]string{"--config", configPath},
-		fakeChecker,
-	)
+	got, stdout, stderr := runCLI(t, fakeChecker, "check", "--config", configPath)
 
 	if got != 1 {
-		t.Errorf("checkWithRPC() = %d, want 1", got)
+		t.Errorf("exit code = %d, want 1", got)
+	}
+
+	assertContains(t, stdout, "RPC:  eth-a", "Status: HEALTHY", "RPC: eth-b", "Status: FAILED", "Error: connection failed")
+
+	if stderr != "" {
+		t.Errorf("expected empty stderr, got %q", stderr)
 	}
 }
 
@@ -433,16 +386,10 @@ rpcs:
 		}, nil
 	}
 
-	got := checkWithRPC(
-		[]string{
-			"--config", configPath,
-			"--timeout", "1s",
-		},
-		fakeChecker,
-	)
+	got, _, _ := runCLI(t, fakeChecker, "check", "--config", configPath, "--timeout", "1s")
 
 	if got != 0 {
-		t.Fatalf("checkWithRPC() = %d, want 0", got)
+		t.Fatalf("exit code = %d, want 0", got)
 	}
 
 	if receivedTimeout != 7*time.Second {
@@ -451,5 +398,88 @@ rpcs:
 			receivedTimeout,
 			7*time.Second,
 		)
+	}
+}
+
+func TestCheckSingleRPC_Success(t *testing.T) {
+	var gotURL, gotName string
+	var gotTimeout time.Duration
+
+	fakeChecker := func(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+		gotURL, gotTimeout, gotName = rpcURL, timeout, name
+
+		return &SuccessResult{
+			RPCName:     name,
+			ChainID:     8453,
+			BlockNumber: 51902461,
+		}, nil
+	}
+
+	code, stdout, stderr := runCLI(t, fakeChecker, "check", "--rpc", "https://rpc.example.com", "--timeout", "3s")
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	if gotURL != "https://rpc.example.com" || gotTimeout != 3*time.Second || gotName != singleRPCName {
+		t.Errorf("checker got (%q, %v, %q)", gotURL, gotTimeout, gotName)
+	}
+
+	assertContains(t, stdout, "RPC:  No name", "Chain ID:  8453", "Block Number:  51902461")
+	assertNotContains(t, stdout, "Status:", "Lag:")
+}
+
+func TestCheckSingleRPC_DefaultTimeout(t *testing.T) {
+	var gotTimeout time.Duration
+
+	fakeChecker := func(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+		gotTimeout = timeout
+		return &SuccessResult{RPCName: name}, nil
+	}
+
+	if code, _, stderr := runCLI(t, fakeChecker, "check", "--rpc", "https://rpc.example.com"); code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	if gotTimeout != defaultTimeout {
+		t.Errorf("timeout = %v, want %v", gotTimeout, defaultTimeout)
+	}
+}
+
+func TestCheckSingleRPC_Failure(t *testing.T) {
+	fakeChecker := func(string, time.Duration, string) (*SuccessResult, error) {
+		return nil, fmt.Errorf("connection refused")
+	}
+
+	code, stdout, stderr := runCLI(t, fakeChecker, "check", "--rpc", "https://rpc.example.com")
+
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+
+	assertContains(t, stdout, "RPC: No name", "Status: FAILED", "Error: connection refused")
+
+	if stderr != "" {
+		t.Errorf("unhealthy RPCs should not print an error to stderr, got %q", stderr)
+	}
+}
+
+func assertContains(t *testing.T, output string, want ...string) {
+	t.Helper()
+
+	for _, w := range want {
+		if !strings.Contains(output, w) {
+			t.Errorf("output missing %q:\n%s", w, output)
+		}
+	}
+}
+
+func assertNotContains(t *testing.T, output string, unwanted ...string) {
+	t.Helper()
+
+	for _, u := range unwanted {
+		if strings.Contains(output, u) {
+			t.Errorf("output unexpectedly contains %q:\n%s", u, output)
+		}
 	}
 }

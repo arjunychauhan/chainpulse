@@ -2,14 +2,21 @@ package main
 
 import (
 	"context"
-	"flag"
+	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/arjunychauhan/chainpulse/internal/config"
 	client "github.com/arjunychauhan/chainpulse/internal/rpc"
+	"github.com/spf13/cobra"
+)
+
+const (
+	defaultTimeout = 10 * time.Second
+
+	// singleRPCName labels the endpoint checked with --rpc.
+	singleRPCName = "No name"
 )
 
 type SuccessResult struct {
@@ -42,10 +49,6 @@ type RPCCheckFunc func(
 	name string,
 ) (*SuccessResult, error)
 
-func check(args []string) int {
-	return checkWithRPC(args, callRPCClient)
-}
-
 func callRPCClient(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
 	rpcClient := client.NewClient(rpcURL)
 
@@ -70,40 +73,6 @@ func callRPCClient(rpcURL string, timeout time.Duration, name string) (*SuccessR
 		TotalLatency:   blockLatency + chainLatency,
 		RPCName:        name,
 	}, nil
-}
-
-func printRPCResult(result *RPCResult, resultLag *LagResult) {
-	if result.Failed != nil {
-		printFailedResult(result.Failed)
-		return
-	}
-
-	if result.Success != nil && resultLag != nil {
-		printSuccessResult(result.Success, resultLag)
-	}
-}
-
-func printSuccessResult(data *SuccessResult, resultLag *LagResult) {
-	fmt.Println("RPC: ", data.RPCName)
-	fmt.Println("Chain ID: ", data.ChainID)
-	fmt.Println("Block Number: ", data.BlockNumber)
-	fmt.Println("Chain Latency: ", data.ChainIDLatency)
-	fmt.Println("Block Latency: ", data.BlockLatency)
-	fmt.Println("Total Latency: ", data.TotalLatency)
-
-	if resultLag != nil {
-		fmt.Println("Lag:", resultLag.Lag)
-		fmt.Println("Status:", resultLag.Status)
-	}
-
-	fmt.Println("------------------------------------------")
-}
-
-func printFailedResult(result *FailedResult) {
-	fmt.Println("RPC:", result.RPCName)
-	fmt.Println("Status: FAILED")
-	fmt.Println("Error:", result.Error)
-	fmt.Println("------------------------------------------")
 }
 
 func checkRPCs(
@@ -149,128 +118,144 @@ func checkRPCs(
 	return results, nil
 }
 
-func checkWithRPC(args []string, checkRPC RPCCheckFunc) int {
-	checkCmd := flag.NewFlagSet("check", flag.ContinueOnError)
+type checkOptions struct {
+	rpcURL     string
+	configPath string
+	timeout    time.Duration
+}
 
-	// Suppress the flag package's automatic error and usage output.
-	// We handle help and parsing errors explicitly below.
-	checkCmd.SetOutput(io.Discard)
+const checkLong = `Check one or more EVM RPC endpoints.
 
-	rpcURL := checkCmd.String(
-		"rpc",
-		"",
-		"EVM JSON-RPC endpoint",
-	)
-	configPath := checkCmd.String(
-		"config",
-		"",
-		"Path to ChainPulse config file",
-	)
-	timeout := checkCmd.Duration(
-		"timeout",
-		10*time.Second,
-		"RPC request timeout",
-	)
+With --rpc, ChainPulse checks a single endpoint and reports its chain ID,
+block number and latency.
 
-	checkCmd.Usage = func() {
-		for _, arg := range args {
-			if arg == "--help" || arg == "-h" {
-				fmt.Fprintln(os.Stdout, `Usage:
-  chainpulse check --rpc <URL> [--timeout 10s]
-  chainpulse check --config <file>
+With --config, ChainPulse checks every endpoint in a YAML config file
+concurrently, compares block heights between endpoints on the same chain,
+and reports each endpoint as HEALTHY, LAGGING or FAILED. The timeout comes
+from the config file; --timeout applies only to --rpc.
 
-Options:`)
+Exit code 0 means every checked RPC is healthy. Exit code 1 means an RPC
+failed, an RPC is lagging, or the command encountered an error.`
 
-				checkCmd.VisitAll(func(f *flag.Flag) {
-					valueType := "string"
-					if f.Name == "timeout" {
-						valueType = "duration"
-					}
+const checkExample = `  chainpulse check --rpc https://your-rpc-endpoint --timeout 10s
+  chainpulse check --config chainpulse.yaml`
 
-					fmt.Fprintf(os.Stdout, "  -%s %s\n        %s", f.Name, valueType, f.Usage)
-					if f.Name == "timeout" {
-						fmt.Fprintf(os.Stdout, " (default %s)", f.DefValue)
-					}
-					fmt.Fprintln(os.Stdout)
-				})
-				return
-			}
-		}
+func newCheckCmd(checkRPC RPCCheckFunc) *cobra.Command {
+	var opts checkOptions
+
+	cmd := &cobra.Command{
+		Use:     "check",
+		Short:   "Check one or more EVM RPC endpoints",
+		Long:    checkLong,
+		Example: checkExample,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runCheck(opts, checkRPC, cmd.OutOrStdout())
+		},
 	}
 
-	// Handle help before parsing, so Usage is called exactly once.
-	for _, arg := range args {
-		if arg == "--help" || arg == "-h" {
-			checkCmd.Usage()
-			return 0
-		}
+	flags := cmd.Flags()
+	flags.StringVar(&opts.rpcURL, "rpc", "", "EVM JSON-RPC endpoint URL to check")
+	flags.StringVar(&opts.configPath, "config", "", "path to a ChainPulse YAML config file")
+	flags.DurationVar(&opts.timeout, "timeout", defaultTimeout, "RPC request timeout when using --rpc")
+
+	cmd.MarkFlagsOneRequired("rpc", "config")
+	cmd.MarkFlagsMutuallyExclusive("rpc", "config")
+
+	return cmd
+}
+
+// runCheck runs the check command and writes results to stdout. It returns
+// errUnhealthy when any RPC failed or is lagging.
+func runCheck(opts checkOptions, checkRPC RPCCheckFunc, stdout io.Writer) error {
+	if opts.configPath != "" {
+		return runConfigCheck(opts.configPath, checkRPC, stdout)
 	}
 
-	if err := checkCmd.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "Error parsing flags: %v\n", err)
-		return 1
+	// Cobra counts an explicit --rpc "" as set.
+	if opts.rpcURL == "" {
+		return errors.New("--rpc or --config is required")
 	}
 
-	if *rpcURL == "" && *configPath == "" {
-		fmt.Fprintln(os.Stderr, "Error: --rpc or --config is required")
-		return 1
+	if opts.timeout <= 0 {
+		return errors.New("--timeout must be greater than zero")
 	}
 
-	if *rpcURL != "" && *configPath != "" {
-		fmt.Fprintln(os.Stderr, "Error: --rpc and --config cannot be used together")
-		return 1
+	data, err := checkRPC(opts.rpcURL, opts.timeout, singleRPCName)
+	if err != nil {
+		printFailedResult(stdout, &FailedResult{
+			RPCName: singleRPCName,
+			Error:   err,
+		})
+		return errUnhealthy
 	}
 
-	if *configPath != "" {
-		cfg, err := config.Load(*configPath)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Error loading config:", err)
-			return 1
-		}
+	printSuccessResult(stdout, data, nil)
 
-		results, err := checkRPCs(cfg.RPCs, cfg.Timeout, checkRPC)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
-			return 1
-		}
+	return nil
+}
 
-		resultLags := analyzeLag(results, cfg.BlockLagThreshold)
-		lagIndex := 0
+func runConfigCheck(configPath string, checkRPC RPCCheckFunc, stdout io.Writer) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
 
-		for _, result := range results {
-			if result.Failed != nil {
-				printRPCResult(result, nil)
-				continue
-			}
+	results, err := checkRPCs(cfg.RPCs, cfg.Timeout, checkRPC)
+	if err != nil {
+		return err
+	}
 
-			printRPCResult(result, &resultLags[lagIndex])
-			lagIndex++
-		}
+	resultLags := analyzeLag(results, cfg.BlockLagThreshold)
+	lagIndex := 0
 
-		if hasUnhealthyRPCs(results, cfg.BlockLagThreshold) {
-			return 1
+	for _, result := range results {
+		if result.Failed != nil {
+			printRPCResult(stdout, result, nil)
+			continue
 		}
 
-		return 0
+		printRPCResult(stdout, result, &resultLags[lagIndex])
+		lagIndex++
 	}
 
-	if *timeout <= 0 {
-		fmt.Fprintln(os.Stderr, "Error: --timeout must be greater than zero")
-		return 1
+	if hasUnhealthyRPCs(results, cfg.BlockLagThreshold) {
+		return errUnhealthy
 	}
 
-	if *rpcURL != "" {
-		data, err := checkRPC(*rpcURL, *timeout, "No name")
-		if err != nil {
-			printFailedResult(&FailedResult{
-				RPCName: "No name",
-				Error:   err,
-			})
-			return 1
-		}
+	return nil
+}
 
-		printSuccessResult(data, nil)
+func printRPCResult(w io.Writer, result *RPCResult, resultLag *LagResult) {
+	if result.Failed != nil {
+		printFailedResult(w, result.Failed)
+		return
 	}
 
-	return 0
+	if result.Success != nil && resultLag != nil {
+		printSuccessResult(w, result.Success, resultLag)
+	}
+}
+
+func printSuccessResult(w io.Writer, data *SuccessResult, resultLag *LagResult) {
+	fmt.Fprintln(w, "RPC: ", data.RPCName)
+	fmt.Fprintln(w, "Chain ID: ", data.ChainID)
+	fmt.Fprintln(w, "Block Number: ", data.BlockNumber)
+	fmt.Fprintln(w, "Chain Latency: ", data.ChainIDLatency)
+	fmt.Fprintln(w, "Block Latency: ", data.BlockLatency)
+	fmt.Fprintln(w, "Total Latency: ", data.TotalLatency)
+
+	if resultLag != nil {
+		fmt.Fprintln(w, "Lag:", resultLag.Lag)
+		fmt.Fprintln(w, "Status:", resultLag.Status)
+	}
+
+	fmt.Fprintln(w, "------------------------------------------")
+}
+
+func printFailedResult(w io.Writer, result *FailedResult) {
+	fmt.Fprintln(w, "RPC:", result.RPCName)
+	fmt.Fprintln(w, "Status: FAILED")
+	fmt.Fprintln(w, "Error:", result.Error)
+	fmt.Fprintln(w, "------------------------------------------")
 }

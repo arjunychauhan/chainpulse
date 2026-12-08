@@ -13,6 +13,9 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 - **Latency measurement** — measure chain ID and block number request latency.
 - **Timeout support** — use context-aware RPC requests with configurable timeouts.
 - **Failure handling** — distinguish RPC failures from endpoints that are lagging.
+- **CI-friendly exit codes** — exit `1` when any RPC fails or lags, so checks can gate scripts and pipelines.
+- **Built-in help and version commands** — `chainpulse help`, `chainpulse check --help`, and `chainpulse version`.
+- **Prebuilt release binaries** — Linux, macOS, and Windows archives with SHA-256 checksums.
 - **Unit tests** — test RPC behavior, configuration, concurrency, and lag analysis.
 
 ## Requirements
@@ -71,6 +74,27 @@ A locally built executable reports `ChainPulse dev` unless a version is injected
 
 ## Usage
 
+### Commands
+
+| Command                    | Description                                 |
+| -------------------------- | ------------------------------------------- |
+| `chainpulse check [flags]` | Check one or more EVM RPC endpoints         |
+| `chainpulse version`       | Print the ChainPulse version (also `--version`, `-v`) |
+| `chainpulse help`          | Show the help message (also `--help`, `-h`) |
+
+Running `chainpulse` with no command prints the help message and exits with code `1`. An unknown command prints an error and the help message, and also exits with code `1`.
+
+### `check` flags
+
+| Flag           | Description                           | Default |
+| -------------- | ------------------------------------- | ------- |
+| `--rpc`        | EVM JSON-RPC endpoint URL to check    | —       |
+| `--config`     | Path to a ChainPulse YAML config file | —       |
+| `--timeout`    | RPC request timeout (single-RPC mode) | `10s`   |
+| `--help`, `-h` | Show `check` usage                    | —       |
+
+Exactly one of `--rpc` or `--config` is required; they cannot be used together. `--timeout` must be greater than zero. In config mode the timeout comes from the config file, and `--timeout` is not used.
+
 ### Check a single RPC endpoint
 
 ```bash
@@ -91,6 +115,8 @@ Total Latency:  35ms
 ```
 
 The values above are illustrative.
+
+Single-RPC mode does not perform lag analysis, so it prints no `Lag` or `Status` lines on success. It exits with `0` if the endpoint responds and `1` if the request fails.
 
 ### Check multiple RPC endpoints
 
@@ -115,6 +141,26 @@ go run ./cmd/chainpulse check --config chainpulse.yaml
 ```
 
 ChainPulse checks the configured RPCs concurrently and prints the results in configuration order.
+
+Example output:
+
+```text
+RPC:  ethereum
+Chain ID:  1
+Block Number:  21500000
+Chain Latency:  42ms
+Block Latency:  38ms
+Total Latency:  80ms
+Lag: 0
+Status: HEALTHY
+------------------------------------------
+RPC: ethereum-backup
+Status: FAILED
+Error: context deadline exceeded
+------------------------------------------
+```
+
+The values above are illustrative.
 
 ### Configuration options
 
@@ -201,13 +247,55 @@ Build the CLI:
 go build ./cmd/chainpulse
 ```
 
+Build with an injected version string, as the release workflow does:
+
+```bash
+go build -trimpath -ldflags="-s -w -X main.version=v0.4.0" -o chainpulse ./cmd/chainpulse
+```
+
+## Continuous integration and releases
+
+The **CI** workflow (`.github/workflows/ci.yml`) runs on pushes and pull requests to `main`. It fails if any of these checks fail:
+
+1. `gofmt` reports unformatted Go files.
+2. `go mod tidy` changes `go.mod` or `go.sum`.
+3. `go vet ./...`
+4. `go test ./...`
+5. `go test -race ./...`
+6. `go build ./cmd/chainpulse`
+
+Run the same checks locally before opening a pull request:
+
+```bash
+gofmt -l $(git ls-files '*.go')
+go mod tidy && git diff --exit-code -- go.mod go.sum
+go vet ./...
+go test ./...
+go test -race ./...
+go build -o chainpulse ./cmd/chainpulse
+```
+
+The **Release** workflow (`.github/workflows/release.yml`) runs when a `v*` tag is pushed. It tests the code, builds binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, and windows/amd64 with the tag injected as the version, generates `SHA256SUMS`, and publishes a GitHub release with generated notes.
+
+```bash
+git tag v0.5.0
+git push origin v0.5.0
+```
+
 ## Project structure
 
 ```text
 chainpulse/
+├── .github/
+│   └── workflows/
+│       ├── ci.yml
+│       └── release.yml
 ├── cmd/
 │   └── chainpulse/
 │       ├── main.go
+│       ├── main_test.go
+│       ├── root.go
+│       ├── version_test.go
 │       ├── check.go
 │       ├── check_test.go
 │       ├── lag.go
