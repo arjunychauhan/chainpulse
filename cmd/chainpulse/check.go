@@ -39,16 +39,18 @@ type RPCCheckResult struct {
 	Result *RPCResult
 }
 
+// RPCCheckFunc checks one RPC. It must stop when ctx is cancelled.
 type RPCCheckFunc func(
+	ctx context.Context,
 	rpcURL string,
 	timeout time.Duration,
 	name string,
 ) (*SuccessResult, error)
 
-func callRPCClient(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+func callRPCClient(ctx context.Context, rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
 	rpcClient := client.NewClient(rpcURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	chainID, chainLatency, err := rpcClient.ChainID(ctx)
@@ -71,16 +73,19 @@ func callRPCClient(rpcURL string, timeout time.Duration, name string) (*SuccessR
 	}, nil
 }
 
+// checkRPCs checks rpcs concurrently and returns their results in the same
+// order.
 func checkRPCs(
+	ctx context.Context,
 	rpcs []config.RPCConfig,
 	timeout time.Duration,
 	checkRPC RPCCheckFunc,
-) ([]*RPCResult, error) {
+) []*RPCResult {
 	resultsChan := make(chan RPCCheckResult, len(rpcs))
 
 	for i, rpc := range rpcs {
 		go func(i int, rpc config.RPCConfig) {
-			data, err := checkRPC(rpc.URL, timeout, rpc.Name)
+			data, err := checkRPC(ctx, rpc.URL, timeout, rpc.Name)
 
 			if err != nil {
 				resultsChan <- RPCCheckResult{
@@ -111,7 +116,7 @@ func checkRPCs(
 		results[result.Index] = result.Result
 	}
 
-	return results, nil
+	return results
 }
 
 type checkOptions struct {
@@ -121,6 +126,18 @@ type checkOptions struct {
 
 	// timeoutSet reports whether --timeout was given explicitly.
 	timeoutSet bool
+}
+
+// addTargetFlags registers the flags that select which RPCs to check. check
+// and watch share them.
+func addTargetFlags(cmd *cobra.Command, opts *checkOptions) {
+	flags := cmd.Flags()
+	flags.StringVar(&opts.rpcURL, "rpc", "", "EVM JSON-RPC endpoint URL to check")
+	flags.StringVar(&opts.configPath, "config", "", "path to a ChainPulse YAML config file")
+	flags.DurationVar(&opts.timeout, "timeout", config.DefaultTimeout, "RPC request timeout when using --rpc")
+
+	cmd.MarkFlagsOneRequired("rpc", "config")
+	cmd.MarkFlagsMutuallyExclusive("rpc", "config")
 }
 
 const checkLong = `Check one or more EVM RPC endpoints.
@@ -150,102 +167,153 @@ func newCheckCmd(checkRPC RPCCheckFunc) *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.timeoutSet = cmd.Flags().Changed("timeout")
-			return runCheck(opts, checkRPC, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runCheck(cmd.Context(), opts, checkRPC, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 
-	flags := cmd.Flags()
-	flags.StringVar(&opts.rpcURL, "rpc", "", "EVM JSON-RPC endpoint URL to check")
-	flags.StringVar(&opts.configPath, "config", "", "path to a ChainPulse YAML config file")
-	flags.DurationVar(&opts.timeout, "timeout", config.DefaultTimeout, "RPC request timeout when using --rpc")
-
-	cmd.MarkFlagsOneRequired("rpc", "config")
-	cmd.MarkFlagsMutuallyExclusive("rpc", "config")
+	addTargetFlags(cmd, &opts)
 
 	return cmd
 }
 
-// runCheck runs the check command, writing results to stdout and warnings
-// to stderr. It returns errUnhealthy when any RPC failed or is lagging.
-func runCheck(opts checkOptions, checkRPC RPCCheckFunc, stdout, stderr io.Writer) error {
+// checkPlan is a validated set of RPCs to check.
+type checkPlan struct {
+	rpcs      []config.RPCConfig
+	timeout   time.Duration
+	threshold uint64
+
+	// single reports whether the plan came from --rpc. Single-RPC checks
+	// have nothing to compare against, so they skip lag analysis.
+	single bool
+}
+
+// resolvePlan validates opts and loads the config file, if any. Warnings go
+// to stderr.
+func resolvePlan(opts checkOptions, stderr io.Writer) (checkPlan, error) {
 	if opts.configPath != "" {
 		if opts.timeoutSet {
 			fmt.Fprintln(stderr, "Warning: --timeout is ignored with --config; set timeout in the config file")
 		}
-		return runConfigCheck(opts.configPath, checkRPC, stdout)
+
+		cfg, err := config.Load(opts.configPath)
+		if err != nil {
+			return checkPlan{}, fmt.Errorf("loading config: %w", err)
+		}
+
+		return checkPlan{
+			rpcs:      cfg.RPCs,
+			timeout:   cfg.Timeout,
+			threshold: cfg.BlockLagThreshold,
+		}, nil
 	}
 
 	// Cobra counts an explicit --rpc "" as set.
 	if opts.rpcURL == "" {
-		return errors.New("--rpc or --config is required")
+		return checkPlan{}, errors.New("--rpc or --config is required")
 	}
 
 	if err := config.ValidateRPCURL(opts.rpcURL); err != nil {
-		return fmt.Errorf("--rpc %w", err)
+		return checkPlan{}, fmt.Errorf("--rpc %w", err)
 	}
 
 	if opts.timeout <= 0 {
-		return errors.New("--timeout must be greater than zero")
+		return checkPlan{}, errors.New("--timeout must be greater than zero")
 	}
 
 	if opts.timeout > config.MaxTimeout {
-		return fmt.Errorf("--timeout must be at most %s", config.MaxTimeout)
+		return checkPlan{}, fmt.Errorf("--timeout must be at most %s", config.MaxTimeout)
 	}
 
-	data, err := checkRPC(opts.rpcURL, opts.timeout, singleRPCName)
-	if err != nil {
-		printFailedResult(stdout, &FailedResult{
-			RPCName: singleRPCName,
-			Error:   err,
-		})
-		return errUnhealthy
-	}
-
-	printSuccessResult(stdout, data, nil)
-
-	return nil
+	return checkPlan{
+		rpcs:    []config.RPCConfig{{Name: singleRPCName, URL: opts.rpcURL}},
+		timeout: opts.timeout,
+		single:  true,
+	}, nil
 }
 
-func runConfigCheck(configPath string, checkRPC RPCCheckFunc, stdout io.Writer) error {
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
+// roundReport holds the outcome of checking every RPC in a plan once.
+type roundReport struct {
+	results []*RPCResult
+
+	// lags holds the lag analysis for each result, in the same order. It is
+	// nil for failed RPCs and in single-RPC mode.
+	lags []*LagResult
+
+	// statuses holds each RPC's status, in the same order as results.
+	statuses []RPCStatus
+}
+
+// healthy reports whether every RPC in the round is HEALTHY.
+func (r roundReport) healthy() bool {
+	for _, status := range r.statuses {
+		if status != StatusHealthy {
+			return false
+		}
+	}
+	return true
+}
+
+// runRound checks every RPC in plan once.
+func runRound(ctx context.Context, plan checkPlan, checkRPC RPCCheckFunc) roundReport {
+	results := checkRPCs(ctx, plan.rpcs, plan.timeout, checkRPC)
+
+	report := roundReport{
+		results:  results,
+		lags:     make([]*LagResult, len(results)),
+		statuses: make([]RPCStatus, len(results)),
 	}
 
-	results, err := checkRPCs(cfg.RPCs, cfg.Timeout, checkRPC)
+	var resultLags []LagResult
+	if !plan.single {
+		resultLags = analyzeLag(results, plan.threshold)
+	}
+
+	lagIndex := 0
+
+	for i, result := range results {
+		switch {
+		case result.Failed != nil:
+			report.statuses[i] = StatusFailed
+		case plan.single:
+			report.statuses[i] = StatusHealthy
+		default:
+			report.lags[i] = &resultLags[lagIndex]
+			report.statuses[i] = resultLags[lagIndex].Status
+			lagIndex++
+		}
+	}
+
+	return report
+}
+
+// printReport writes every result in the round, in plan order.
+func printReport(w io.Writer, report roundReport) {
+	for i, result := range report.results {
+		if result.Failed != nil {
+			printFailedResult(w, result.Failed)
+			continue
+		}
+
+		printSuccessResult(w, result.Success, report.lags[i])
+	}
+}
+
+// runCheck runs the check command, writing results to stdout and warnings
+// to stderr. It returns errUnhealthy when any RPC failed or is lagging.
+func runCheck(ctx context.Context, opts checkOptions, checkRPC RPCCheckFunc, stdout, stderr io.Writer) error {
+	plan, err := resolvePlan(opts, stderr)
 	if err != nil {
 		return err
 	}
 
-	resultLags := analyzeLag(results, cfg.BlockLagThreshold)
-	lagIndex := 0
+	report := runRound(ctx, plan, checkRPC)
+	printReport(stdout, report)
 
-	for _, result := range results {
-		if result.Failed != nil {
-			printRPCResult(stdout, result, nil)
-			continue
-		}
-
-		printRPCResult(stdout, result, &resultLags[lagIndex])
-		lagIndex++
-	}
-
-	if hasUnhealthyRPCs(results, cfg.BlockLagThreshold) {
+	if !report.healthy() {
 		return errUnhealthy
 	}
 
 	return nil
-}
-
-func printRPCResult(w io.Writer, result *RPCResult, resultLag *LagResult) {
-	if result.Failed != nil {
-		printFailedResult(w, result.Failed)
-		return
-	}
-
-	if result.Success != nil && resultLag != nil {
-		printSuccessResult(w, result.Success, resultLag)
-	}
 }
 
 func printSuccessResult(w io.Writer, data *SuccessResult, resultLag *LagResult) {

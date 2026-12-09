@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -13,14 +15,14 @@ func runCLI(t *testing.T, checkRPC RPCCheckFunc, args ...string) (int, string, s
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer
-	code := execute(newRootCmd(checkRPC), args, &stdout, &stderr)
+	code := execute(context.Background(), newRootCmd(checkRPC), args, &stdout, &stderr)
 
 	return code, stdout.String(), stderr.String()
 }
 
 // noRPCCalls fails the test if a command performs an RPC check.
 func noRPCCalls(t *testing.T) RPCCheckFunc {
-	return func(string, time.Duration, string) (*SuccessResult, error) {
+	return func(context.Context, string, time.Duration, string) (*SuccessResult, error) {
 		t.Error("unexpected RPC check")
 		return nil, nil
 	}
@@ -40,6 +42,7 @@ func TestRootHelp(t *testing.T) {
 				"Usage:",
 				"Available Commands:",
 				"check",
+				"watch",
 				"version",
 			} {
 				if !strings.Contains(stdout, want) {
@@ -81,7 +84,7 @@ func TestRootNoCommand(t *testing.T) {
 func TestRootNilArgsDoesNotReadOSArgs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
-	code := execute(newRootCmd(noRPCCalls(t)), nil, &stdout, &stderr)
+	code := execute(context.Background(), newRootCmd(noRPCCalls(t)), nil, &stdout, &stderr)
 
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1 (help for no command)", code)
@@ -284,5 +287,159 @@ func TestCheckFlagErrors(t *testing.T) {
 				t.Errorf("expected empty stdout, got %q", stdout)
 			}
 		})
+	}
+}
+
+func TestWatchHelp(t *testing.T) {
+	for _, args := range [][]string{
+		{"watch", "--help"},
+		{"help", "watch"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, noRPCCalls(t), args...)
+
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0", code)
+			}
+
+			assertContains(t, stdout,
+				"chainpulse watch [flags]",
+				"--rpc string",
+				"--config string",
+				"--timeout duration",
+				"--interval duration",
+				"(default 30s)",
+				"--count int",
+				"Ctrl+C",
+				"Exit code 0",
+			)
+
+			if stderr != "" {
+				t.Errorf("expected empty stderr, got %q", stderr)
+			}
+		})
+	}
+}
+
+func TestWatchFlagErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "missing rpc and config",
+			args:    []string{"watch"},
+			wantErr: "[rpc config]",
+		},
+		{
+			name:    "rpc and config together",
+			args:    []string{"watch", "--rpc", "https://example.com", "--config", "chainpulse.yaml"},
+			wantErr: "[rpc config]",
+		},
+		{
+			name:    "interval too short",
+			args:    []string{"watch", "--rpc", "https://example.com", "--interval", "500ms"},
+			wantErr: "--interval must be at least 1s",
+		},
+		{
+			name:    "invalid interval value",
+			args:    []string{"watch", "--rpc", "https://example.com", "--interval", "often"},
+			wantErr: `invalid argument "often" for "--interval"`,
+		},
+		{
+			name:    "negative count",
+			args:    []string{"watch", "--rpc", "https://example.com", "--count", "-1"},
+			wantErr: "--count must not be negative",
+		},
+		{
+			name:    "zero timeout",
+			args:    []string{"watch", "--rpc", "https://example.com", "--timeout", "0s"},
+			wantErr: "--timeout must be greater than zero",
+		},
+		{
+			name:    "config file not found",
+			args:    []string{"watch", "--config", "nonexistent-chainpulse-config.yaml"},
+			wantErr: "loading config:",
+		},
+		{
+			name:    "positional argument",
+			args:    []string{"watch", "https://example.com"},
+			wantErr: `unknown command "https://example.com"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, noRPCCalls(t), tt.args...)
+
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1", code)
+			}
+
+			if !strings.Contains(stderr, tt.wantErr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tt.wantErr)
+			}
+
+			if !strings.Contains(stderr, "Run 'chainpulse watch --help' for usage.") {
+				t.Errorf("expected watch usage hint, got %q", stderr)
+			}
+
+			if stdout != "" {
+				t.Errorf("expected empty stdout, got %q", stdout)
+			}
+		})
+	}
+}
+
+func TestWatchExitCodes(t *testing.T) {
+	healthy := func(_ context.Context, rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+		return &SuccessResult{RPCName: name, ChainID: 1, BlockNumber: 100}, nil
+	}
+
+	failing := func(context.Context, string, time.Duration, string) (*SuccessResult, error) {
+		return nil, errors.New("connection failed")
+	}
+
+	args := []string{"watch", "--rpc", "https://rpc.example.com", "--count", "1"}
+
+	code, stdout, stderr := runCLI(t, healthy, args...)
+	if code != 0 {
+		t.Errorf("healthy: exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	assertContains(t, stdout, "=== Round 1 at ", "Summary: 1 healthy, 0 lagging, 0 failed")
+
+	code, stdout, stderr = runCLI(t, failing, args...)
+	if code != 1 {
+		t.Errorf("failing: exit code = %d, want 1", code)
+	}
+	assertContains(t, stdout, "Status: FAILED", "Summary: 0 healthy, 0 lagging, 1 failed")
+	if stderr != "" {
+		t.Errorf("failing: expected empty stderr, got %q", stderr)
+	}
+}
+
+func TestWatchInterruptedBeforeFirstRound(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	checker := func(ctx context.Context, rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+		return nil, ctx.Err()
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := execute(ctx, newRootCmd(checker), []string{"watch", "--rpc", "https://rpc.example.com"}, &stdout, &stderr)
+
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+
+	if stdout.String() != "" {
+		t.Errorf("expected empty stdout, got %q", stdout.String())
+	}
+
+	// Only the stop notice: no error message or usage hint.
+	if stderr.String() != "Stopped.\n" {
+		t.Errorf("stderr = %q, want %q", stderr.String(), "Stopped.\n")
 	}
 }

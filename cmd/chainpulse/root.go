@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,11 @@ var (
 	// errNoCommand reports that chainpulse was run without a command. Help
 	// has already been printed, so it only sets the exit code.
 	errNoCommand = errors.New("no command specified")
+
+	// errInterrupted reports that watch was stopped before any round of
+	// checks completed. A notice has already been printed, so it only sets
+	// the exit code.
+	errInterrupted = errors.New("interrupted before any check completed")
 )
 
 const rootLong = `ChainPulse - EVM RPC monitoring CLI
@@ -25,6 +31,7 @@ chain ID, block height, response latency and block lag.`
 
 const rootExample = `  chainpulse check --rpc https://your-rpc-endpoint --timeout 10s
   chainpulse check --config chainpulse.yaml
+  chainpulse watch --config chainpulse.yaml --interval 30s
   chainpulse version`
 
 // newRootCmd builds the chainpulse command tree. checkRPC performs a single
@@ -57,6 +64,7 @@ func newRootCmd(checkRPC RPCCheckFunc) *cobra.Command {
 
 	root.AddCommand(
 		newCheckCmd(checkRPC),
+		newWatchCmd(checkRPC),
 		newVersionCmd(),
 	)
 
@@ -64,8 +72,9 @@ func newRootCmd(checkRPC RPCCheckFunc) *cobra.Command {
 }
 
 // execute runs root with args and returns the process exit code: 0 on
-// success, 1 on any error or unhealthy RPC.
-func execute(root *cobra.Command, args []string, stdout, stderr io.Writer) int {
+// success, 1 on any error or unhealthy RPC. Cancelling ctx stops running
+// checks.
+func execute(ctx context.Context, root *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	// Cobra falls back to os.Args when args is nil.
 	if args == nil {
 		args = []string{}
@@ -75,15 +84,23 @@ func execute(root *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
-	cmd, err := root.ExecuteC()
+	cmd, err := root.ExecuteContextC(ctx)
 	if err == nil {
 		return 0
 	}
 
-	if !errors.Is(err, errUnhealthy) && !errors.Is(err, errNoCommand) {
+	if !isSilentError(err) {
 		fmt.Fprintln(stderr, "Error:", err)
 		fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", cmd.CommandPath())
 	}
 
 	return 1
+}
+
+// isSilentError reports whether err only sets the exit code, because its
+// cause has already been reported.
+func isSilentError(err error) bool {
+	return errors.Is(err, errUnhealthy) ||
+		errors.Is(err, errNoCommand) ||
+		errors.Is(err, errInterrupted)
 }
