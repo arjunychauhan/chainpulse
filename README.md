@@ -28,28 +28,28 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 
 ### Option 1: Download a prebuilt binary (recommended)
 
-Download the archive for your operating system and architecture from the [ChainPulse v0.4.0 release page](https://github.com/arjunychauhan/chainpulse/releases/tag/v0.4.0).
+Download the archive for your operating system and architecture from the [ChainPulse v0.5.0 release page](https://github.com/arjunychauhan/chainpulse/releases/tag/v0.5.0).
 
 | Platform            | Download                                |
 | ------------------- | --------------------------------------- |
-| Linux x86-64        | `chainpulse_v0.4.0_linux_amd64.tar.gz`  |
-| Linux ARM64         | `chainpulse_v0.4.0_linux_arm64.tar.gz`  |
-| macOS Intel         | `chainpulse_v0.4.0_darwin_amd64.tar.gz` |
-| macOS Apple Silicon | `chainpulse_v0.4.0_darwin_arm64.tar.gz` |
-| Windows x86-64      | `chainpulse_v0.4.0_windows_amd64.zip`   |
+| Linux x86-64        | `chainpulse_v0.5.0_linux_amd64.tar.gz`  |
+| Linux ARM64         | `chainpulse_v0.5.0_linux_arm64.tar.gz`  |
+| macOS Intel         | `chainpulse_v0.5.0_darwin_amd64.tar.gz` |
+| macOS Apple Silicon | `chainpulse_v0.5.0_darwin_arm64.tar.gz` |
+| Windows x86-64      | `chainpulse_v0.5.0_windows_amd64.zip`   |
 
 Download `SHA256SUMS` from the same release to verify the archive's integrity.
 
 For example, on macOS Apple Silicon:
 
 ```bash
-curl -fLO https://github.com/arjunychauhan/chainpulse/releases/download/v0.4.0/chainpulse_v0.4.0_darwin_arm64.tar.gz
-curl -fLO https://github.com/arjunychauhan/chainpulse/releases/download/v0.4.0/SHA256SUMS
+curl -fLO https://github.com/arjunychauhan/chainpulse/releases/download/v0.5.0/chainpulse_v0.5.0_darwin_arm64.tar.gz
+curl -fLO https://github.com/arjunychauhan/chainpulse/releases/download/v0.5.0/SHA256SUMS
 
-grep 'chainpulse_v0.4.0_darwin_arm64.tar.gz' SHA256SUMS \
+grep 'chainpulse_v0.5.0_darwin_arm64.tar.gz' SHA256SUMS \
   | shasum -a 256 -c -
 
-tar -xzf chainpulse_v0.4.0_darwin_arm64.tar.gz
+tar -xzf chainpulse_v0.5.0_darwin_arm64.tar.gz
 chmod +x chainpulse
 ./chainpulse version
 ```
@@ -57,7 +57,7 @@ chmod +x chainpulse
 Expected output:
 
 ```text
-ChainPulse v0.4.0
+ChainPulse v0.5.0
 ```
 
 ### Option 2: Build from source
@@ -312,7 +312,7 @@ go build ./cmd/chainpulse
 Build with an injected version string, as the release workflow does:
 
 ```bash
-go build -trimpath -ldflags="-s -w -X main.version=v0.4.0" -o chainpulse ./cmd/chainpulse
+go build -trimpath -ldflags="-s -w -X main.version=v0.5.0" -o chainpulse ./cmd/chainpulse
 ```
 
 ## Continuous integration and releases
@@ -340,8 +340,8 @@ go build -o chainpulse ./cmd/chainpulse
 The **Release** workflow (`.github/workflows/release.yml`) runs when a `v*` tag is pushed. It tests the code, builds binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, and windows/amd64 with the tag injected as the version, generates `SHA256SUMS`, and publishes a GitHub release with generated notes.
 
 ```bash
-git tag v0.5.0
-git push origin v0.5.0
+git tag v0.6.0
+git push origin v0.6.0
 ```
 
 ## Project structure
