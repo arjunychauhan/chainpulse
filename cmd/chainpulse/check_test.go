@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -27,6 +31,7 @@ func TestCheckRPCs(t *testing.T) {
 	}
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -41,11 +46,7 @@ func TestCheckRPCs(t *testing.T) {
 		}, nil
 	}
 
-	results, err := checkRPCs(rpcs, 5*time.Second, fakeChecker)
-
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	results := checkRPCs(context.Background(), rpcs, 5*time.Second, fakeChecker)
 
 	if len(results) != 3 {
 		t.Fatalf("expected 3 results, got %d", len(results))
@@ -93,6 +94,7 @@ func TestCheckRPCs_AllSuccess(t *testing.T) {
 	}
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -103,11 +105,7 @@ func TestCheckRPCs_AllSuccess(t *testing.T) {
 		}, nil
 	}
 
-	results, err := checkRPCs(rpcs, 5*time.Second, fakeChecker)
-
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	results := checkRPCs(context.Background(), rpcs, 5*time.Second, fakeChecker)
 
 	if len(results) != 3 {
 		t.Fatalf("expected 3 results, got %d", len(results))
@@ -150,6 +148,7 @@ func TestCheckRPCs_PassesRPCDetails(t *testing.T) {
 	var receivedName string
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -164,11 +163,7 @@ func TestCheckRPCs_PassesRPCDetails(t *testing.T) {
 		}, nil
 	}
 
-	_, err := checkRPCs(rpcs, expectedTimeout, fakeChecker)
-
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	checkRPCs(context.Background(), rpcs, expectedTimeout, fakeChecker)
 
 	if receivedURL != rpcs[0].URL {
 		t.Errorf("expected URL %q, got %q", rpcs[0].URL, receivedURL)
@@ -191,6 +186,7 @@ func TestCheckRPCs_Concurrent(t *testing.T) {
 	}
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -205,13 +201,9 @@ func TestCheckRPCs_Concurrent(t *testing.T) {
 
 	start := time.Now()
 
-	_, err := checkRPCs(rpcs, 5*time.Second, fakeChecker)
+	checkRPCs(context.Background(), rpcs, 5*time.Second, fakeChecker)
 
 	elapsed := time.Since(start)
-
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
 
 	if elapsed >= 500*time.Millisecond {
 		t.Errorf("expected concurrent execution under 500ms, took %v", elapsed)
@@ -232,6 +224,7 @@ rpcs:
 	configPath := writeTestConfig(t, configContent)
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -276,6 +269,7 @@ rpcs:
 	configPath := writeTestConfig(t, configContent)
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -319,6 +313,7 @@ rpcs:
 	configPath := writeTestConfig(t, configContent)
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -373,6 +368,7 @@ rpcs:
 	var receivedTimeout time.Duration
 
 	fakeChecker := func(
+		_ context.Context,
 		rpcURL string,
 		timeout time.Duration,
 		name string,
@@ -415,7 +411,7 @@ rpcs:
 
 	var receivedTimeout time.Duration
 
-	fakeChecker := func(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+	fakeChecker := func(_ context.Context, rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
 		receivedTimeout = timeout
 		return &SuccessResult{RPCName: name, ChainID: 1, BlockNumber: 100}, nil
 	}
@@ -447,7 +443,7 @@ func TestCheckSingleRPC_Success(t *testing.T) {
 	var gotURL, gotName string
 	var gotTimeout time.Duration
 
-	fakeChecker := func(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+	fakeChecker := func(_ context.Context, rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
 		gotURL, gotTimeout, gotName = rpcURL, timeout, name
 
 		return &SuccessResult{
@@ -474,7 +470,7 @@ func TestCheckSingleRPC_Success(t *testing.T) {
 func TestCheckSingleRPC_DefaultTimeout(t *testing.T) {
 	var gotTimeout time.Duration
 
-	fakeChecker := func(rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
+	fakeChecker := func(_ context.Context, rpcURL string, timeout time.Duration, name string) (*SuccessResult, error) {
 		gotTimeout = timeout
 		return &SuccessResult{RPCName: name}, nil
 	}
@@ -489,7 +485,7 @@ func TestCheckSingleRPC_DefaultTimeout(t *testing.T) {
 }
 
 func TestCheckSingleRPC_Failure(t *testing.T) {
-	fakeChecker := func(string, time.Duration, string) (*SuccessResult, error) {
+	fakeChecker := func(context.Context, string, time.Duration, string) (*SuccessResult, error) {
 		return nil, fmt.Errorf("connection refused")
 	}
 
@@ -523,5 +519,31 @@ func assertNotContains(t *testing.T, output string, unwanted ...string) {
 		if strings.Contains(output, u) {
 			t.Errorf("output unexpectedly contains %q:\n%s", u, output)
 		}
+	}
+}
+
+func TestCallRPCClient_StopsWhenContextCancelled(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	start := time.Now()
+	_, err := callRPCClient(ctx, server.URL, time.Minute, "slow")
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("callRPCClient took %v after cancellation", elapsed)
 	}
 }

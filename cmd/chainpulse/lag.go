@@ -5,6 +5,7 @@ type RPCStatus string
 const (
 	StatusHealthy RPCStatus = "HEALTHY"
 	StatusLagging RPCStatus = "LAGGING"
+	StatusFailed  RPCStatus = "FAILED"
 )
 
 type LagResult struct {
@@ -80,22 +81,4 @@ func analyzeLag(results []*RPCResult, threshold uint64) []LagResult {
 	}
 
 	return lagResults
-}
-
-func hasUnhealthyRPCs(results []*RPCResult, threshold uint64) bool {
-	for _, result := range results {
-		if result.Failed != nil {
-			return true
-		}
-	}
-
-	resultLags := analyzeLag(results, threshold)
-
-	for _, resultLag := range resultLags {
-		if resultLag.Status == StatusLagging {
-			return true
-		}
-	}
-
-	return false
 }

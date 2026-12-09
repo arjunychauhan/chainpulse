@@ -10,11 +10,12 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 - **Multi-RPC checks** — check multiple endpoints concurrently using a YAML configuration file.
 - **Block lag detection** — compare block heights between endpoints belonging to the same chain.
 - **Configurable lag threshold** — set the maximum acceptable block lag, defaulting to 3 blocks.
+- **Continuous monitoring** — `chainpulse watch` re-runs the checks on an interval and reports status changes between rounds.
 - **Latency measurement** — measure chain ID and block number request latency.
 - **Timeout support** — use context-aware RPC requests with configurable timeouts.
 - **Failure handling** — distinguish RPC failures from endpoints that are lagging.
 - **CI-friendly exit codes** — exit `1` when any RPC fails or lags, so checks can gate scripts and pipelines.
-- **Built-in help and version commands** — `chainpulse help`, `chainpulse check --help`, and `chainpulse version`.
+- **Built-in help and version commands** — `chainpulse help`, `chainpulse check --help`, `chainpulse watch --help`, and `chainpulse version`.
 - **Prebuilt release binaries** — Linux, macOS, and Windows archives with SHA-256 checksums.
 - **Unit tests** — test RPC behavior, configuration, concurrency, and lag analysis.
 
@@ -79,6 +80,7 @@ A locally built executable reports `ChainPulse dev` unless a version is injected
 | Command                    | Description                                 |
 | -------------------------- | ------------------------------------------- |
 | `chainpulse check [flags]` | Check one or more EVM RPC endpoints         |
+| `chainpulse watch [flags]` | Check EVM RPC endpoints repeatedly until stopped |
 | `chainpulse version`       | Print the ChainPulse version (also `--version`, `-v`) |
 | `chainpulse help`          | Show the help message (also `--help`, `-h`) |
 
@@ -195,6 +197,45 @@ Run 'chainpulse check --help' for usage.
 
 The `--rpc` flag is validated the same way. `--timeout` applies only to `--rpc`; with `--config`, ChainPulse prints a warning and uses the timeout from the file.
 
+### Watch RPC endpoints continuously
+
+`watch` runs the same checks as `check`, once per interval, until you press Ctrl+C:
+
+```bash
+go run ./cmd/chainpulse watch --config chainpulse.yaml --interval 30s
+```
+
+It accepts every `check` flag (`--rpc`, `--config`, `--timeout`, with the same rules), plus:
+
+| Flag         | Description                                                  | Default |
+| ------------ | ------------------------------------------------------------ | ------- |
+| `--interval` | Time between the starts of two rounds of checks; at least `1s` | `30s`   |
+| `--count`    | Number of rounds to run; `0` runs until interrupted          | `0`     |
+
+Each round starts with its number and time, prints the same per-RPC output as `check`, and ends with a summary. From the second round on, ChainPulse also lists every RPC whose status changed since the previous round:
+
+```text
+=== Round 2 at 2026-12-09T10:00:30Z ===
+RPC:  ethereum
+...
+Status: HEALTHY
+------------------------------------------
+RPC:  ethereum-backup
+...
+Lag: 13
+Status: LAGGING
+------------------------------------------
+Summary: 1 healthy, 1 lagging, 0 failed
+Changes:
+  ethereum-backup: HEALTHY -> LAGGING
+```
+
+The values above are illustrative.
+
+Intervals are measured from the start of one round to the start of the next. If a round takes longer than the interval, the next round starts as soon as it finishes. Pressing Ctrl+C cancels any requests in flight, discards the unfinished round, and prints `Stopped.` to stderr; pressing it a second time ends ChainPulse immediately.
+
+`watch` reads the config file once, when it starts. Restart it to pick up changes.
+
 ## Block lag detection
 
 ChainPulse groups successful RPC results by chain ID. For each chain, it finds the highest observed block number and calculates each endpoint's lag:
@@ -233,6 +274,8 @@ RPCs on different chain IDs are analyzed separately.
 |  `1` | At least one RPC failed, an RPC is lagging, or the command encountered an error. |
 
 These exit codes make ChainPulse suitable for basic shell scripts and CI checks.
+
+For `watch`, the exit code describes the last completed round: `0` if every RPC was healthy in it, `1` if any RPC failed or was lagging. `watch` also exits with `1` if it is stopped before any round completes. With `--count 1`, `watch` behaves like `check` with a round header and summary.
 
 ## Development
 
@@ -314,11 +357,14 @@ chainpulse/
 │       ├── main.go
 │       ├── main_test.go
 │       ├── root.go
+│       ├── version.go
 │       ├── version_test.go
 │       ├── check.go
 │       ├── check_test.go
 │       ├── lag.go
-│       └── lag_test.go
+│       ├── lag_test.go
+│       ├── watch.go
+│       └── watch_test.go
 ├── internal/
 │   ├── config/
 │   │   ├── config.go
@@ -337,7 +383,7 @@ chainpulse/
 - [x] Multiple RPC endpoint checks
 - [x] Block height and block lag detection
 - [x] Response latency measurement
-- [ ] Continuous RPC health monitoring
+- [x] Continuous RPC health monitoring
 - [ ] Prometheus metrics
 - [ ] Webhook alerts
 - [ ] REST API
