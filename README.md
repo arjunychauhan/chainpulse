@@ -10,7 +10,9 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 - **Multi-RPC checks** — check multiple endpoints concurrently using a YAML configuration file.
 - **Block lag detection** — compare block heights between endpoints belonging to the same chain.
 - **Configurable lag threshold** — set the maximum acceptable block lag, defaulting to 3 blocks.
-- **Continuous monitoring** — `chainpulse watch` re-runs the checks on an interval and reports status changes between rounds.
+- **Continuous monitoring** — `chainpulse watch` re-runs the checks on an interval, prints each round as a table, and reports status changes between rounds.
+- **Prometheus metrics** — `chainpulse watch --metrics-addr :9184` serves the latest results at `/metrics` for Prometheus to scrape.
+- **Table or list output** — `--output table` for one row per RPC, `--output list` for full detail.
 - **Latency measurement** — measure chain ID and block number request latency.
 - **Timeout support** — use context-aware RPC requests with configurable timeouts.
 - **Failure handling** — distinguish RPC failures from endpoints that are lagging.
@@ -93,6 +95,7 @@ Running `chainpulse` with no command prints the help message and exits with code
 | `--rpc`        | EVM JSON-RPC endpoint URL to check    | —       |
 | `--config`     | Path to a ChainPulse YAML config file | —       |
 | `--timeout`    | RPC request timeout (single-RPC mode) | `10s`   |
+| `--output`     | Output format: `list` or `table`      | `list`  |
 | `--help`, `-h` | Show `check` usage                    | —       |
 
 Exactly one of `--rpc` or `--config` is required; they cannot be used together. `--timeout` must be greater than zero. In config mode the timeout comes from the config file, and `--timeout` is not used.
@@ -205,36 +208,75 @@ The `--rpc` flag is validated the same way. `--timeout` applies only to `--rpc`;
 go run ./cmd/chainpulse watch --config chainpulse.yaml --interval 30s
 ```
 
-It accepts every `check` flag (`--rpc`, `--config`, `--timeout`, with the same rules), plus:
+It accepts every `check` flag (`--rpc`, `--config`, `--timeout`, `--output`, with the same rules), plus:
 
-| Flag         | Description                                                  | Default |
-| ------------ | ------------------------------------------------------------ | ------- |
-| `--interval` | Time between the starts of two rounds of checks; at least `1s` | `30s`   |
-| `--count`    | Number of rounds to run; `0` runs until interrupted          | `0`     |
+| Flag             | Description                                                    | Default |
+| ---------------- | -------------------------------------------------------------- | ------- |
+| `--interval`     | Time between the starts of two rounds of checks; at least `1s` | `30s`   |
+| `--count`        | Number of rounds to run; `0` runs until interrupted            | `0`     |
+| `--output`       | Output format: `table` or `list`                               | `table` |
+| `--metrics-addr` | Serve Prometheus metrics at this address, such as `:9184`      | off     |
 
-Each round starts with its number and time, prints the same per-RPC output as `check`, and ends with a summary. From the second round on, ChainPulse also lists every RPC whose status changed since the previous round:
+Each round starts with its number and time, prints one table row per RPC, and ends with a summary. Errors for failed RPCs are listed below the table. From the second round on, ChainPulse also lists every RPC whose status changed since the previous round:
 
 ```text
 === Round 2 at 2026-12-09T10:00:30Z ===
-RPC:  ethereum
-...
-Status: HEALTHY
-------------------------------------------
-RPC:  ethereum-backup
-...
-Lag: 13
-Status: LAGGING
-------------------------------------------
-Summary: 1 healthy, 1 lagging, 0 failed
+RPC              STATUS   CHAIN  BLOCK     LAG  LATENCY
+ethereum         HEALTHY  1      21000013  0    142ms
+ethereum-backup  LAGGING  1      21000000  13   587ms
+archive          FAILED   -      -         -    -
+Errors:
+  archive: context deadline exceeded
+Summary: 1 healthy, 1 lagging, 1 failed
 Changes:
   ethereum-backup: HEALTHY -> LAGGING
 ```
 
-The values above are illustrative.
+The values above are illustrative. `LATENCY` is the combined time of the `eth_chainId` and `eth_blockNumber` requests. `LAG` shows `-` in single-RPC mode, where there is nothing to compare against. Use `--output list` to print the same per-RPC detail as `check` instead.
 
 Intervals are measured from the start of one round to the start of the next. If a round takes longer than the interval, the next round starts as soon as it finishes. Pressing Ctrl+C cancels any requests in flight, discards the unfinished round, and prints `Stopped.` to stderr; pressing it a second time ends ChainPulse immediately.
 
 `watch` reads the config file once, when it starts. Restart it to pick up changes.
+
+### Prometheus metrics
+
+With `--metrics-addr`, `watch` serves the results of the latest completed round in the Prometheus text format at `http://ADDR/metrics`:
+
+```bash
+go run ./cmd/chainpulse watch --config chainpulse.yaml --metrics-addr :9184
+```
+
+| Metric                                    | Type    | Description                                                              |
+| ----------------------------------------- | ------- | ------------------------------------------------------------------------ |
+| `chainpulse_rounds_total`                 | counter | Rounds of checks completed                                               |
+| `chainpulse_last_round_timestamp_seconds` | gauge   | Unix time at which the latest completed round started                    |
+| `chainpulse_rpc_up{rpc}`                  | gauge   | `1` if the RPC answered in the latest round, `0` if it failed            |
+| `chainpulse_rpc_status{rpc,status}`       | gauge   | `1` for the RPC's current status (`HEALTHY`, `LAGGING`, `FAILED`), `0` for the others |
+| `chainpulse_rpc_chain_id{rpc}`            | gauge   | Chain ID reported by the RPC                                             |
+| `chainpulse_rpc_block_number{rpc}`        | gauge   | Latest block number reported by the RPC                                  |
+| `chainpulse_rpc_block_lag{rpc}`           | gauge   | Blocks behind the highest block observed on the same chain (config mode) |
+| `chainpulse_rpc_latency_seconds{rpc}`     | gauge   | Combined latency of the `eth_chainId` and `eth_blockNumber` requests     |
+
+The `rpc` label is the RPC's name from the config file (`No name` with `--rpc`). URLs are never exposed, because they can contain API keys. Per-RPC metrics appear after the first round completes. Block, lag and latency metrics are left out for an RPC that failed in the latest round, so stale values are not reported as current.
+
+A Prometheus scrape config:
+
+```yaml
+scrape_configs:
+  - job_name: chainpulse
+    static_configs:
+      - targets: ["localhost:9184"]
+```
+
+An example alert for an endpoint that has not been healthy for five minutes:
+
+```yaml
+- alert: RPCUnhealthy
+  expr: chainpulse_rpc_status{status="HEALTHY"} == 0
+  for: 5m
+```
+
+`:9184` listens on every network interface; use `127.0.0.1:9184` to accept scrapes from the local machine only. If the address cannot be used, `watch` exits with an error before running any checks.
 
 ## Block lag detection
 
@@ -363,6 +405,10 @@ chainpulse/
 │       ├── check_test.go
 │       ├── lag.go
 │       ├── lag_test.go
+│       ├── metrics.go
+│       ├── metrics_test.go
+│       ├── output.go
+│       ├── output_test.go
 │       ├── watch.go
 │       └── watch_test.go
 ├── internal/
@@ -384,7 +430,7 @@ chainpulse/
 - [x] Block height and block lag detection
 - [x] Response latency measurement
 - [x] Continuous RPC health monitoring
-- [ ] Prometheus metrics
+- [x] Prometheus metrics
 - [ ] Webhook alerts
 - [ ] REST API
 - [ ] Docker support

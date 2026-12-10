@@ -174,6 +174,8 @@ func TestCheckHelp(t *testing.T) {
 				"--config string",
 				"--timeout duration",
 				"(default 10s)",
+				"--output format",
+				"(default list)",
 				"Exit code 0",
 			} {
 				if !strings.Contains(stdout, want) {
@@ -310,6 +312,9 @@ func TestWatchHelp(t *testing.T) {
 				"--interval duration",
 				"(default 30s)",
 				"--count int",
+				`--output format`,
+				`(default table)`,
+				"--metrics-addr string",
 				"Ctrl+C",
 				"Exit code 0",
 			)
@@ -367,6 +372,16 @@ func TestWatchFlagErrors(t *testing.T) {
 			args:    []string{"watch", "https://example.com"},
 			wantErr: `unknown command "https://example.com"`,
 		},
+		{
+			name:    "unknown output format",
+			args:    []string{"watch", "--rpc", "https://example.com", "--output", "json"},
+			wantErr: `invalid argument "json" for "--output" flag: must be "list" or "table"`,
+		},
+		{
+			name:    "invalid metrics address",
+			args:    []string{"watch", "--rpc", "https://example.com", "--metrics-addr", "not-an-address"},
+			wantErr: "--metrics-addr:",
+		},
 	}
 
 	for _, tt := range tests {
@@ -413,10 +428,23 @@ func TestWatchExitCodes(t *testing.T) {
 	if code != 1 {
 		t.Errorf("failing: exit code = %d, want 1", code)
 	}
-	assertContains(t, stdout, "Status: FAILED", "Summary: 0 healthy, 0 lagging, 1 failed")
+	assertContains(t, stdout,
+		"RPC      STATUS  CHAIN  BLOCK  LAG  LATENCY\n",
+		"No name  FAILED  -      -      -    -\n",
+		"Errors:\n  No name: connection failed\n",
+		"Summary: 0 healthy, 0 lagging, 1 failed",
+	)
 	if stderr != "" {
 		t.Errorf("failing: expected empty stderr, got %q", stderr)
 	}
+
+	// --output list prints the same per-RPC blocks as check.
+	code, stdout, _ = runCLI(t, failing, append(args, "--output", "list")...)
+	if code != 1 {
+		t.Errorf("failing, list: exit code = %d, want 1", code)
+	}
+	assertContains(t, stdout, "Status: FAILED", "Error: connection failed")
+	assertNotContains(t, stdout, "LATENCY")
 }
 
 func TestWatchInterruptedBeforeFirstRound(t *testing.T) {

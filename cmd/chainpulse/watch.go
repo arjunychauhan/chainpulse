@@ -26,13 +26,21 @@ type watchOptions struct {
 
 	// count is the number of rounds to run; 0 means until interrupted.
 	count int
+
+	// metricsAddr, if set, is where Prometheus metrics are served.
+	metricsAddr string
 }
 
 const watchLong = `Check EVM RPC endpoints repeatedly until stopped.
 
 watch runs the same checks as check, once per --interval, and prints each
-round with its time and a summary. From the second round on, it also lists
+round as a table with its time and a summary. Use --output list for the
+same per-RPC output as check. From the second round on, watch also lists
 every RPC whose status changed, such as HEALTHY -> LAGGING.
+
+With --metrics-addr, watch also serves the latest round's results as
+Prometheus metrics at http://ADDR/metrics. Metrics are labelled with RPC
+names, never URLs.
 
 A round that takes longer than --interval is followed by the next round at
 once. Press Ctrl+C to stop; a round in progress is cancelled and discarded.
@@ -44,7 +52,8 @@ or the command encountered an error.`
 
 const watchExample = `  chainpulse watch --config chainpulse.yaml
   chainpulse watch --config chainpulse.yaml --interval 1m
-  chainpulse watch --rpc https://your-rpc-endpoint --interval 10s --count 6`
+  chainpulse watch --rpc https://your-rpc-endpoint --interval 10s --count 6
+  chainpulse watch --config chainpulse.yaml --metrics-addr :9184`
 
 // watcher runs rounds of checks. now and wait are injected so that tests can
 // run without real delays.
@@ -80,10 +89,12 @@ func newWatchCmd(checkRPC RPCCheckFunc) *cobra.Command {
 	}
 
 	addTargetFlags(cmd, &opts.checkOptions)
+	addOutputFlag(cmd, &opts.output, outputTable)
 
 	flags := cmd.Flags()
 	flags.DurationVar(&opts.interval, "interval", defaultWatchInterval, "time between the starts of two rounds of checks")
 	flags.IntVar(&opts.count, "count", 0, "number of rounds to run; 0 runs until interrupted")
+	flags.StringVar(&opts.metricsAddr, "metrics-addr", "", `serve Prometheus metrics at this address, such as ":9184"`)
 
 	return cmd
 }
@@ -103,6 +114,20 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 	plan, err := resolvePlan(opts.checkOptions, stderr)
 	if err != nil {
 		return err
+	}
+
+	var metrics *metricsStore
+
+	if opts.metricsAddr != "" {
+		metrics = newMetricsStore(plan)
+
+		server, err := startMetricsServer(opts.metricsAddr, metrics)
+		if err != nil {
+			return err
+		}
+		defer server.shutdown()
+
+		fmt.Fprintln(stderr, "Serving metrics at", server.url())
 	}
 
 	var last *roundReport
@@ -130,11 +155,15 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 		}
 
 		fmt.Fprintf(stdout, "=== Round %d at %s ===\n", round, start.Format(time.RFC3339))
-		printReport(stdout, report)
+		printRound(stdout, plan, report, opts.output)
 		printSummary(stdout, report)
 
 		if last != nil {
 			printChanges(stdout, plan, *last, report)
+		}
+
+		if metrics != nil {
+			metrics.record(start, report)
 		}
 
 		last = &report
