@@ -123,6 +123,7 @@ type checkOptions struct {
 	rpcURL     string
 	configPath string
 	timeout    time.Duration
+	output     outputFormat
 
 	// timeoutSet reports whether --timeout was given explicitly.
 	timeoutSet bool
@@ -154,7 +155,8 @@ Exit code 0 means every checked RPC is healthy. Exit code 1 means an RPC
 failed, an RPC is lagging, or the command encountered an error.`
 
 const checkExample = `  chainpulse check --rpc https://your-rpc-endpoint --timeout 10s
-  chainpulse check --config chainpulse.yaml`
+  chainpulse check --config chainpulse.yaml
+  chainpulse check --config chainpulse.yaml --output table`
 
 func newCheckCmd(checkRPC RPCCheckFunc) *cobra.Command {
 	var opts checkOptions
@@ -172,6 +174,7 @@ func newCheckCmd(checkRPC RPCCheckFunc) *cobra.Command {
 	}
 
 	addTargetFlags(cmd, &opts)
+	addOutputFlag(cmd, &opts.output, outputList)
 
 	return cmd
 }
@@ -307,7 +310,7 @@ func runCheck(ctx context.Context, opts checkOptions, checkRPC RPCCheckFunc, std
 	}
 
 	report := runRound(ctx, plan, checkRPC)
-	printReport(stdout, report)
+	printRound(stdout, plan, report, opts.output)
 
 	if !report.healthy() {
 		return errUnhealthy
