@@ -45,7 +45,7 @@ func addOutputFlag(cmd *cobra.Command, format *outputFormat, def outputFormat) {
 // printRound writes every result in the round, in plan order.
 func printRound(w io.Writer, plan checkPlan, report roundReport, format outputFormat) {
 	if format == outputTable {
-		printTable(w, plan, report)
+		printTable(w, plan, report, false)
 		return
 	}
 
@@ -57,14 +57,15 @@ func printRound(w io.Writer, plan checkPlan, report roundReport, format outputFo
 const noValue = "-"
 
 // printTable writes one row per RPC. Errors are listed after the table, so
-// that long messages do not stretch it.
-func printTable(w io.Writer, plan checkPlan, report roundReport) {
+// that long messages do not stretch it. With color, statuses are colored
+// with ANSI escape codes.
+func printTable(w io.Writer, plan checkPlan, report roundReport, color bool) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "RPC\tSTATUS\tCHAIN\tBLOCK\tLAG\tLATENCY")
+	fmt.Fprintf(tw, "RPC\t%s\tCHAIN\tBLOCK\tLAG\tLATENCY\n", paint("STATUS", ansiDefault, color))
 
 	for i, result := range report.results {
 		name := plan.rpcs[i].Name
-		status := report.statuses[i]
+		status := paint(string(report.statuses[i]), statusColor[report.statuses[i]], color)
 
 		if result.Failed != nil {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", name, status, noValue, noValue, noValue, noValue)
@@ -104,4 +105,29 @@ func formatLatency(d time.Duration) string {
 		return d.Round(time.Microsecond).String()
 	}
 	return d.Round(time.Millisecond).String()
+}
+
+// ANSI color codes. tabwriter counts escape codes as text, so every code
+// used in the STATUS column, the header's included, has the same length,
+// which keeps the column aligned.
+const (
+	ansiDefault = "\x1b[39m"
+	ansiGreen   = "\x1b[32m"
+	ansiYellow  = "\x1b[33m"
+	ansiRed     = "\x1b[31m"
+	ansiReset   = "\x1b[0m"
+)
+
+var statusColor = map[RPCStatus]string{
+	StatusHealthy: ansiGreen,
+	StatusLagging: ansiYellow,
+	StatusFailed:  ansiRed,
+}
+
+// paint wraps text in code when color is on.
+func paint(text, code string, color bool) string {
+	if !color {
+		return text
+	}
+	return code + text + ansiReset
 }
