@@ -30,10 +30,36 @@ type metricsStore struct {
 	rounds    uint64
 	lastRound time.Time
 	report    *roundReport
+
+	// alerts counts alerts per webhook: [0] sent, [1] failed.
+	alerts map[string]*[2]uint64
 }
 
 func newMetricsStore(plan checkPlan) *metricsStore {
-	return &metricsStore{plan: plan}
+	m := &metricsStore{plan: plan, alerts: make(map[string]*[2]uint64)}
+	for _, hook := range plan.webhooks {
+		m.alerts[hook.Name] = new([2]uint64)
+	}
+	return m
+}
+
+// recordAlerts counts the outcome of sending one alert to each webhook.
+func (m *metricsStore) recordAlerts(results []alertResult) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, r := range results {
+		counts := m.alerts[r.Webhook]
+		if counts == nil {
+			continue
+		}
+
+		if r.Err == nil {
+			counts[0]++
+		} else {
+			counts[1]++
+		}
+	}
 }
 
 // record stores a completed round that started at start.
@@ -67,6 +93,15 @@ func (m *metricsStore) write(w io.Writer) {
 
 	writeFamily(w, "chainpulse_rounds_total", "counter", "Rounds of checks completed.")
 	fmt.Fprintf(w, "chainpulse_rounds_total %d\n", m.rounds)
+
+	if len(m.plan.webhooks) > 0 {
+		writeFamily(w, "chainpulse_alerts_total", "counter", "Alerts sent to each webhook, by result.")
+		for _, hook := range m.plan.webhooks {
+			counts := m.alerts[hook.Name]
+			fmt.Fprintf(w, "chainpulse_alerts_total{webhook=%s,result=\"sent\"} %d\n", quoteLabel(hook.Name), counts[0])
+			fmt.Fprintf(w, "chainpulse_alerts_total{webhook=%s,result=\"failed\"} %d\n", quoteLabel(hook.Name), counts[1])
+		}
+	}
 
 	if m.report == nil {
 		return

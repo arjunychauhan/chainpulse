@@ -147,3 +147,51 @@ func TestChainID_ContextTimeout(t *testing.T) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
 }
+
+func TestCall_ConnectionErrorDoesNotLeakURL(t *testing.T) {
+	const secret = "s3cr3t-api-key"
+
+	// A server that is closed at once refuses connections.
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+
+	_, _, err := NewClient(server.URL + "/v2/" + secret).ChainID(context.Background())
+	if err == nil {
+		t.Fatal("expected an error from a closed server")
+	}
+
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), server.URL) {
+		t.Errorf("error leaks the URL: %v", err)
+	}
+
+	if !strings.HasPrefix(err.Error(), "Post request failed: ") {
+		t.Errorf("error = %q, want it to start with %q", err, "Post request failed: ")
+	}
+}
+
+func TestCall_TimeoutKeepsCause(t *testing.T) {
+	release := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+
+	// Runs before server.Close, which waits for the handler to return.
+	defer close(release)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, _, err := NewClient(server.URL + "/s3cr3t").ChainID(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expected context.DeadlineExceeded, got %v", err)
+	}
+
+	if strings.Contains(err.Error(), "s3cr3t") {
+		t.Errorf("error leaks the URL: %v", err)
+	}
+}

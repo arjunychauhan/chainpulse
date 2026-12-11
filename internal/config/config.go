@@ -26,6 +26,17 @@ const (
 	// DefaultBlockLagThreshold is the block lag threshold used when a config
 	// file does not set one.
 	DefaultBlockLagThreshold uint64 = 3
+
+	// DefaultAlertConfirmRounds is how many rounds in a row a new status
+	// must hold before watch alerts on it, when a config file does not say.
+	DefaultAlertConfirmRounds = 1
+
+	// MaxAlertConfirmRounds is the largest accepted alert_confirm_rounds.
+	MaxAlertConfirmRounds = 100
+
+	// MinAlertRepeatInterval is the shortest accepted alert_repeat_interval,
+	// so that reminders cannot flood a chat channel.
+	MinAlertRepeatInterval = time.Minute
 )
 
 // Config is a validated ChainPulse configuration.
@@ -33,12 +44,44 @@ type Config struct {
 	Timeout           time.Duration
 	RPCs              []RPCConfig
 	BlockLagThreshold uint64
+
+	// Webhooks receive alerts from watch when an RPC's status changes.
+	Webhooks []WebhookConfig
+
+	// AlertConfirmRounds is how many rounds in a row an RPC must keep a new
+	// status before watch alerts on it. 1 alerts at once.
+	AlertConfirmRounds int
+
+	// AlertRepeatInterval, if not zero, is how often watch repeats the alert
+	// for an RPC that stays LAGGING or FAILED.
+	AlertRepeatInterval time.Duration
 }
 
 // RPCConfig is one endpoint to check.
 type RPCConfig struct {
 	Name string
 	URL  string
+}
+
+// WebhookFormat selects the body of the requests sent to a webhook.
+type WebhookFormat string
+
+const (
+	// WebhookJSON sends ChainPulse's own JSON event.
+	WebhookJSON WebhookFormat = "json"
+
+	// WebhookSlack sends a Slack incoming-webhook message.
+	WebhookSlack WebhookFormat = "slack"
+
+	// WebhookDiscord sends a Discord webhook message.
+	WebhookDiscord WebhookFormat = "discord"
+)
+
+// WebhookConfig is one endpoint that receives alerts.
+type WebhookConfig struct {
+	Name   string
+	URL    string
+	Format WebhookFormat
 }
 
 // ValidationError lists every problem found in a configuration.
@@ -61,9 +104,19 @@ func (e *ValidationError) Error() string {
 // rawConfig mirrors the YAML file. Pointers distinguish omitted fields from
 // explicit zero values.
 type rawConfig struct {
-	Timeout           *duration   `yaml:"timeout"`
-	BlockLagThreshold *blockCount `yaml:"block_lag_threshold"`
-	RPCs              []rawRPC    `yaml:"rpcs"`
+	Timeout           *duration    `yaml:"timeout"`
+	BlockLagThreshold *blockCount  `yaml:"block_lag_threshold"`
+	RPCs              []rawRPC     `yaml:"rpcs"`
+	Webhooks          []rawWebhook `yaml:"webhooks"`
+
+	AlertConfirmRounds  *roundCount `yaml:"alert_confirm_rounds"`
+	AlertRepeatInterval *duration   `yaml:"alert_repeat_interval"`
+}
+
+type rawWebhook struct {
+	Name   string `yaml:"name"`
+	URL    string `yaml:"url"`
+	Format string `yaml:"format"`
 }
 
 type rawRPC struct {
@@ -118,6 +171,21 @@ func (c *blockCount) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// roundCount is a whole number of rounds.
+type roundCount int
+
+func (c *roundCount) UnmarshalYAML(n *yaml.Node) error {
+	var v int
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!int" || n.Decode(&v) != nil {
+		return fieldErrorf("line %d: alert_confirm_rounds must be a whole number of rounds, got %q",
+			n.Line, n.Value)
+	}
+
+	*c = roundCount(v)
+
+	return nil
+}
+
 // Load reads, parses and validates the configuration file at path. Omitted
 // timeout and block_lag_threshold values get their defaults.
 func Load(path string) (*Config, error) {
@@ -149,9 +217,18 @@ func Parse(data []byte) (*Config, error) {
 	}
 
 	cfg := &Config{
-		Timeout:           DefaultTimeout,
-		BlockLagThreshold: DefaultBlockLagThreshold,
-		RPCs:              make([]RPCConfig, 0, len(raw.RPCs)),
+		Timeout:            DefaultTimeout,
+		BlockLagThreshold:  DefaultBlockLagThreshold,
+		RPCs:               make([]RPCConfig, 0, len(raw.RPCs)),
+		AlertConfirmRounds: DefaultAlertConfirmRounds,
+	}
+
+	if raw.AlertConfirmRounds != nil {
+		cfg.AlertConfirmRounds = int(*raw.AlertConfirmRounds)
+	}
+
+	if raw.AlertRepeatInterval != nil {
+		cfg.AlertRepeatInterval = time.Duration(*raw.AlertRepeatInterval)
 	}
 
 	if raw.Timeout != nil {
@@ -166,6 +243,19 @@ func Parse(data []byte) (*Config, error) {
 		cfg.RPCs = append(cfg.RPCs, RPCConfig{
 			Name: strings.TrimSpace(rpc.Name),
 			URL:  strings.TrimSpace(rpc.URL),
+		})
+	}
+
+	for _, hook := range raw.Webhooks {
+		format := WebhookFormat(strings.ToLower(strings.TrimSpace(hook.Format)))
+		if format == "" {
+			format = WebhookJSON
+		}
+
+		cfg.Webhooks = append(cfg.Webhooks, WebhookConfig{
+			Name:   strings.TrimSpace(hook.Name),
+			URL:    strings.TrimSpace(hook.URL),
+			Format: format,
 		})
 	}
 
@@ -213,11 +303,62 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	problems = append(problems, validateWebhooks(c.Webhooks)...)
+
+	if c.AlertConfirmRounds < 1 || c.AlertConfirmRounds > MaxAlertConfirmRounds {
+		problems = append(problems, fmt.Sprintf("alert_confirm_rounds must be between 1 and %d, got %d",
+			MaxAlertConfirmRounds, c.AlertConfirmRounds))
+	}
+
+	if c.AlertRepeatInterval < 0 {
+		problems = append(problems, "alert_repeat_interval must not be negative")
+	} else if c.AlertRepeatInterval > 0 && c.AlertRepeatInterval < MinAlertRepeatInterval {
+		problems = append(problems, fmt.Sprintf("alert_repeat_interval must be 0 (off) or at least %s, got %s",
+			MinAlertRepeatInterval, c.AlertRepeatInterval))
+	}
+
 	if len(problems) > 0 {
 		return &ValidationError{Problems: problems}
 	}
 
 	return nil
+}
+
+// validateWebhooks reports every problem in hooks. Webhook URLs are secrets,
+// like RPC URLs, and never appear in the problems.
+func validateWebhooks(hooks []WebhookConfig) []string {
+	var problems []string
+
+	firstUse := make(map[string]int, len(hooks))
+
+	for i, hook := range hooks {
+		where := fmt.Sprintf("webhooks[%d]", i)
+		if hook.Name != "" {
+			where = fmt.Sprintf("webhooks[%d] (%s)", i, hook.Name)
+		}
+
+		if hook.Name == "" {
+			problems = append(problems, where+": name is required")
+		} else if j, seen := firstUse[hook.Name]; seen {
+			problems = append(problems, fmt.Sprintf("%s: duplicate name, also used by webhooks[%d]", where, j))
+		} else {
+			firstUse[hook.Name] = i
+		}
+
+		if hook.URL == "" {
+			problems = append(problems, where+": url is required")
+		} else if err := ValidateRPCURL(hook.URL); err != nil {
+			problems = append(problems, fmt.Sprintf("%s: url %v", where, err))
+		}
+
+		switch hook.Format {
+		case WebhookJSON, WebhookSlack, WebhookDiscord:
+		default:
+			problems = append(problems, fmt.Sprintf("%s: format must be json, slack or discord, got %q", where, hook.Format))
+		}
+	}
+
+	return problems
 }
 
 // ValidateRPCURL checks that raw is an absolute http or https URL with a
@@ -255,10 +396,12 @@ var (
 
 // goTypeNames describes the decoding targets in yaml.v3 type errors.
 var goTypeNames = map[string]string{
-	"config.rawConfig": "a mapping of options",
-	"[]config.rawRPC":  "a list of RPCs",
-	"config.rawRPC":    "an RPC with name and url",
-	"string":           "a string",
+	"config.rawConfig":    "a mapping of options",
+	"[]config.rawRPC":     "a list of RPCs",
+	"config.rawRPC":       "an RPC with name and url",
+	"[]config.rawWebhook": "a list of webhooks",
+	"config.rawWebhook":   "a webhook with name, url and format",
+	"string":              "a string",
 }
 
 // decodeError turns yaml.v3 errors into messages that refer to the config

@@ -12,6 +12,7 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 - **Configurable lag threshold** — set the maximum acceptable block lag, defaulting to 3 blocks.
 - **Continuous monitoring** — `chainpulse watch` re-runs the checks on an interval and updates a live, colored table in place, with a list of recent status changes.
 - **Prometheus metrics** — `chainpulse watch --metrics-addr :9184` serves the latest results at `/metrics` for Prometheus to scrape.
+- **Webhook alerts** — `watch` posts to Slack, Discord or any JSON webhook when an RPC's status changes.
 - **Table or list output** — `--output table` for one row per RPC, `--output list` for full detail.
 - **Latency measurement** — measure chain ID and block number request latency.
 - **Timeout support** — use context-aware RPC requests with configurable timeouts.
@@ -176,6 +177,12 @@ The values above are illustrative.
 | `rpcs`                | List of RPC endpoints to check                | At least one required |
 | `rpcs[].name`         | Unique name for an endpoint                   | Required              |
 | `rpcs[].url`          | Endpoint URL, using `http` or `https`         | Required              |
+| `webhooks`            | Webhooks that `watch` alerts on status changes | None                 |
+| `webhooks[].name`     | Unique name for a webhook                     | Required              |
+| `webhooks[].url`      | Webhook URL, using `http` or `https`          | Required              |
+| `webhooks[].format`   | `json`, `slack` or `discord`                  | `json`                |
+| `alert_confirm_rounds` | Rounds in a row a new status must hold before `watch` alerts on it, `1` to `100` | `1` |
+| `alert_repeat_interval` | How often to repeat the alert while an RPC stays unhealthy, such as `30m`; `0` turns reminders off | `0` |
 
 The lag threshold is measured in blocks. A threshold of `3` means that an endpoint may be up to three blocks behind the highest block reported by successful endpoints on the same chain and still be considered healthy. An explicit threshold of `0` is supported.
 
@@ -186,9 +193,11 @@ ChainPulse validates the whole file before checking any RPC, and reports every p
 - `timeout` must be a duration with a unit, such as `5s` or `500ms`, greater than zero and at most `10m`. A bare number such as `5` is rejected rather than read as nanoseconds.
 - `block_lag_threshold` must be a whole number of blocks, `0` or greater.
 - `rpcs` must list at least one endpoint. Each needs a non-empty `name`, unique within the file, and a `url` that uses `http` or `https` and includes a host. Leading and trailing spaces are ignored.
+- Each entry in `webhooks` needs a non-empty `name`, unique among webhooks, a `url` that uses `http` or `https` and includes a host, and a `format` of `json`, `slack` or `discord` if one is given.
+- `alert_confirm_rounds` must be a whole number from `1` to `100`. `alert_repeat_interval` must be a duration with a unit, either `0` or at least `1m`.
 - Unknown options, such as a misspelled `block_lag_treshold`, are rejected.
 
-Error messages never include RPC URLs, which often contain API keys. For example:
+Error messages never include RPC or webhook URLs, which often contain API keys or tokens. This also applies to errors from failed requests, such as an unreachable host, which name the host but not the full URL. For example:
 
 ```text
 Error: loading config: chainpulse.yaml: invalid configuration:
@@ -259,6 +268,77 @@ Intervals are measured from the start of one round to the start of the next. If 
 
 `watch` reads the config file once, when it starts. Restart it to pick up changes.
 
+### Webhook alerts
+
+List webhooks in the config file and `watch` posts an alert to each of them whenever an RPC's status changes, such as `HEALTHY -> LAGGING` or `FAILED -> HEALTHY`:
+
+```yaml
+webhooks:
+  - name: ops-slack
+    url: https://hooks.slack.com/services/T000/B000/XXXX
+    format: slack
+  - name: ops-discord
+    url: https://discord.com/api/webhooks/0000/XXXX
+    format: discord
+  - name: pager
+    url: https://alerts.example.com/chainpulse
+    # format: json is the default
+```
+
+When an alert is sent:
+
+- After the first round, for every RPC that is not healthy, so a problem that exists when `watch` starts is not missed.
+- After every later round in which at least one RPC's status changed. An RPC that stays `LAGGING` or `FAILED` is not alerted on again, unless reminders are on (see below).
+- All changes in a round go into one request per webhook. Webhooks are sent to concurrently, each with a 10-second timeout and no retries.
+- `check` never sends alerts, and `watch --rpc` has no config file, so it has no webhooks.
+
+#### Flapping and reminders
+
+An endpoint whose lag hovers around `block_lag_threshold` can flip between `HEALTHY` and `LAGGING` every round. Two options keep alerts useful:
+
+```yaml
+alert_confirm_rounds: 3      # alert only on a status that holds for 3 rounds in a row
+alert_repeat_interval: 30m   # remind every 30 minutes while an RPC stays unhealthy
+```
+
+- With `alert_confirm_rounds: N`, a new status is alerted on in its Nth round in a row. Changes are compared with the status last alerted on, not the previous round, so `HEALTHY -> LAGGING -> HEALTHY` within fewer than N rounds sends nothing. Recoveries need N rounds too. An RPC's first healthy round counts as its starting point straight away, because recording it sends nothing.
+- With `alert_repeat_interval`, an RPC that stays `LAGGING` or `FAILED` is alerted on again each time the interval has passed since its last alert. `HEALTHY` RPCs never get reminders. Reminders are checked once per round, so they arrive at the first round after the interval.
+- The table's `Recent changes` list still shows every change as it happens; these options only affect alerts.
+
+`slack` and `discord` send a chat message:
+
+```text
+ChainPulse round 12: 1 healthy, 1 lagging, 1 failed
+• ethereum-backup: HEALTHY -> LAGGING (13 blocks behind)
+• archive: still FAILED for 1h30m (context deadline exceeded)
+```
+
+`json` sends a JSON event to any HTTP endpoint:
+
+```json
+{
+  "source": "chainpulse",
+  "time": "2026-12-09T10:05:30Z",
+  "round": 12,
+  "summary": { "healthy": 1, "lagging": 1, "failed": 0 },
+  "changes": [
+    {
+      "rpc": "ethereum-backup",
+      "previous_status": "HEALTHY",
+      "status": "LAGGING",
+      "since": "2026-12-09T10:04:30Z",
+      "chain_id": 1,
+      "block_number": 21000000,
+      "lag": 13
+    }
+  ]
+}
+```
+
+`previous_status` is the status last alerted on; it is left out for an RPC that is unhealthy from the start. `since` is when the RPC's current status began, which with `alert_confirm_rounds` is earlier than the alert. Reminders have `"reminder": true`, and `previous_status` equal to `status`. `chain_id` and `block_number` are left out for a failed RPC, which has an `error` instead, and `lag` is left out in single-RPC mode. Requests are `POST`s with `Content-Type: application/json` and `User-Agent: ChainPulse/VERSION`; any `2xx` response counts as delivered.
+
+The outcome of each alert is shown below the table, for example `Last alert: 10:05:30  round 12  sent to ops-slack; failed for pager (HTTP 502)`. Alerts that fail are not retried, but they are counted in `chainpulse_alerts_total`. Webhook URLs are secrets: keep the config file out of version control when it contains them.
+
 ### Prometheus metrics
 
 With `--metrics-addr`, `watch` serves the results of the latest completed round in the Prometheus text format at `http://ADDR/metrics`:
@@ -270,6 +350,7 @@ go run ./cmd/chainpulse watch --config chainpulse.yaml --metrics-addr :9184
 | Metric                                    | Type    | Description                                                              |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------------ |
 | `chainpulse_rounds_total`                 | counter | Rounds of checks completed                                               |
+| `chainpulse_alerts_total{webhook,result}` | counter | Alerts sent to each webhook, with `result` `sent` or `failed` (only with webhooks) |
 | `chainpulse_last_round_timestamp_seconds` | gauge   | Unix time at which the latest completed round started                    |
 | `chainpulse_rpc_up{rpc}`                  | gauge   | `1` if the RPC answered in the latest round, `0` if it failed            |
 | `chainpulse_rpc_status{rpc,status}`       | gauge   | `1` for the RPC's current status (`HEALTHY`, `LAGGING`, `FAILED`), `0` for the others |
@@ -422,6 +503,8 @@ chainpulse/
 │       ├── root.go
 │       ├── version.go
 │       ├── version_test.go
+│       ├── alert.go
+│       ├── alert_test.go
 │       ├── check.go
 │       ├── check_test.go
 │       ├── lag.go
@@ -456,7 +539,7 @@ chainpulse/
 - [x] Response latency measurement
 - [x] Continuous RPC health monitoring
 - [x] Prometheus metrics
-- [ ] Webhook alerts
+- [x] Webhook alerts
 - [ ] REST API
 - [ ] Docker support
 - [x] Production release binaries
