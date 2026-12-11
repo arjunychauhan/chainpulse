@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -33,10 +34,14 @@ type watchOptions struct {
 
 const watchLong = `Check EVM RPC endpoints repeatedly until stopped.
 
-watch runs the same checks as check, once per --interval, and prints each
-round as a table with its time and a summary. Use --output list for the
-same per-RPC output as check. From the second round on, watch also lists
-every RPC whose status changed, such as HEALTHY -> LAGGING.
+watch runs the same checks as check, once per --interval. In a terminal,
+it shows one table and updates it in place after every round, with colored
+statuses (set NO_COLOR to turn colors off) and a list of recent status
+changes, such as HEALTHY -> LAGGING.
+
+When output is redirected to a file or pipe, or with --output list, each
+round is printed below the previous one instead, with its time, a summary
+and the RPCs whose status changed.
 
 With --metrics-addr, watch also serves the latest round's results as
 Prometheus metrics at http://ADDR/metrics. Metrics are labelled with RPC
@@ -64,6 +69,13 @@ type watcher struct {
 	// wait blocks for d, or until ctx is cancelled, in which case it
 	// returns ctx.Err().
 	wait func(ctx context.Context, d time.Duration) error
+
+	// live redraws a single table in place instead of printing each round
+	// below the last. It applies only to --output table.
+	live bool
+
+	// color colors statuses in live mode.
+	color bool
 }
 
 func newWatchCmd(checkRPC RPCCheckFunc) *cobra.Command {
@@ -82,6 +94,13 @@ func newWatchCmd(checkRPC RPCCheckFunc) *cobra.Command {
 				checkRPC: checkRPC,
 				now:      time.Now,
 				wait:     sleepContext,
+			}
+
+			// Redraw in place only on a terminal: logs and pipes get every
+			// round appended.
+			if f, ok := cmd.OutOrStdout().(*os.File); ok && ansiTerminal(f) {
+				w.live = true
+				w.color = os.Getenv("NO_COLOR") == ""
 			}
 
 			return w.run(cmd.Context(), opts, cmd.OutOrStdout(), cmd.ErrOrStderr())
@@ -130,6 +149,8 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 		fmt.Fprintln(stderr, "Serving metrics at", server.url())
 	}
 
+	view := w.newView(opts, plan, stdout)
+
 	var last *roundReport
 	var nextStart time.Time
 
@@ -139,6 +160,8 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 				break
 			}
 		}
+
+		view.checking(round)
 
 		start := w.now()
 		nextStart = start.Add(opts.interval)
@@ -150,17 +173,7 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 			break
 		}
 
-		if round > 1 {
-			fmt.Fprintln(stdout)
-		}
-
-		fmt.Fprintf(stdout, "=== Round %d at %s ===\n", round, start.Format(time.RFC3339))
-		printRound(stdout, plan, report, opts.output)
-		printSummary(stdout, report)
-
-		if last != nil {
-			printChanges(stdout, plan, *last, report)
-		}
+		view.show(round, start, report)
 
 		if metrics != nil {
 			metrics.record(start, report)
@@ -170,6 +183,7 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 	}
 
 	if ctx.Err() != nil {
+		view.stopped()
 		fmt.Fprintln(stderr, "Stopped.")
 	}
 
@@ -182,6 +196,22 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 	}
 
 	return nil
+}
+
+// newView picks how rounds are shown: a table redrawn in place on a
+// terminal, or each round printed below the last.
+func (w watcher) newView(opts watchOptions, plan checkPlan, stdout io.Writer) roundView {
+	if !w.live || opts.output != outputTable {
+		return &appendView{w: stdout, plan: plan, format: opts.output}
+	}
+
+	source := opts.configPath
+	if plan.single {
+		// The URL can contain an API key, so it is not shown.
+		source = "--rpc"
+	}
+
+	return newLiveView(stdout, plan, source, opts.interval, w.color)
 }
 
 // printSummary writes how many RPCs had each status.

@@ -10,7 +10,7 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 - **Multi-RPC checks** — check multiple endpoints concurrently using a YAML configuration file.
 - **Block lag detection** — compare block heights between endpoints belonging to the same chain.
 - **Configurable lag threshold** — set the maximum acceptable block lag, defaulting to 3 blocks.
-- **Continuous monitoring** — `chainpulse watch` re-runs the checks on an interval, prints each round as a table, and reports status changes between rounds.
+- **Continuous monitoring** — `chainpulse watch` re-runs the checks on an interval and updates a live, colored table in place, with a list of recent status changes.
 - **Prometheus metrics** — `chainpulse watch --metrics-addr :9184` serves the latest results at `/metrics` for Prometheus to scrape.
 - **Table or list output** — `--output table` for one row per RPC, `--output list` for full detail.
 - **Latency measurement** — measure chain ID and block number request latency.
@@ -217,22 +217,43 @@ It accepts every `check` flag (`--rpc`, `--config`, `--timeout`, `--output`, wit
 | `--output`       | Output format: `table` or `list`                               | `table` |
 | `--metrics-addr` | Serve Prometheus metrics at this address, such as `:9184`      | off     |
 
-Each round starts with its number and time, prints one table row per RPC, and ends with a summary. Errors for failed RPCs are listed below the table. From the second round on, ChainPulse also lists every RPC whose status changed since the previous round:
+In a terminal, `watch` shows a single table and updates it in place after every round, instead of printing a new table each time:
 
 ```text
-=== Round 2 at 2026-12-09T10:00:30Z ===
+ChainPulse watch  chainpulse.yaml  every 30s  (Ctrl+C to stop)
+Round 12 at 10:05:30  |  next round at 10:06:00
+
 RPC              STATUS   CHAIN  BLOCK     LAG  LATENCY
 ethereum         HEALTHY  1      21000013  0    142ms
 ethereum-backup  LAGGING  1      21000000  13   587ms
 archive          FAILED   -      -         -    -
 Errors:
   archive: context deadline exceeded
+
 Summary: 1 healthy, 1 lagging, 1 failed
+
+Recent changes:
+  10:05:00  round 11  archive: HEALTHY -> FAILED
+  10:05:30  round 12  ethereum-backup: HEALTHY -> LAGGING
+```
+
+The values above are illustrative. Statuses are colored green, yellow and red; set `NO_COLOR=1` to turn colors off. The title line shows `checking round N...` while a round is running. The last 10 status changes are kept on screen, and the final table stays visible after you stop `watch`.
+
+`LATENCY` is the combined time of the `eth_chainId` and `eth_blockNumber` requests. `LAG` shows `-` in single-RPC mode, where there is nothing to compare against. With `--rpc`, the title shows `--rpc` rather than the URL, which can contain an API key.
+
+When output is redirected to a file or pipe, or with `--output list`, each round is printed below the previous one instead, so it can be logged:
+
+```text
+=== Round 2 at 2026-12-09T10:00:30Z ===
+RPC              STATUS   CHAIN  BLOCK     LAG  LATENCY
+ethereum         HEALTHY  1      21000013  0    142ms
+ethereum-backup  LAGGING  1      21000000  13   587ms
+Summary: 1 healthy, 1 lagging, 0 failed
 Changes:
   ethereum-backup: HEALTHY -> LAGGING
 ```
 
-The values above are illustrative. `LATENCY` is the combined time of the `eth_chainId` and `eth_blockNumber` requests. `LAG` shows `-` in single-RPC mode, where there is nothing to compare against. Use `--output list` to print the same per-RPC detail as `check` instead.
+`--output list` prints the same per-RPC detail as `check` in place of the table.
 
 Intervals are measured from the start of one round to the start of the next. If a round takes longer than the interval, the next round starts as soon as it finishes. Pressing Ctrl+C cancels any requests in flight, discards the unfinished round, and prints `Stopped.` to stderr; pressing it a second time ends ChainPulse immediately.
 
@@ -409,6 +430,10 @@ chainpulse/
 │       ├── metrics_test.go
 │       ├── output.go
 │       ├── output_test.go
+│       ├── terminal_other.go
+│       ├── terminal_windows.go
+│       ├── view.go
+│       ├── view_test.go
 │       ├── watch.go
 │       └── watch_test.go
 ├── internal/
