@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -56,13 +58,14 @@ func (c *Client) Call(ctx context.Context, method string) ([]byte, error) {
 
 	req, err := http.NewRequestWithContext(ctx, "POST", c.URL, bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		// The parse error would quote the URL, which may hold an API key.
+		return nil, errors.New("invalid RPC URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redactURL(err)
 	}
 
 	defer resp.Body.Close()
@@ -132,4 +135,16 @@ func (c *Client) ChainID(ctx context.Context) (uint64, time.Duration, error) {
 func (c *Client) BlockNumber(ctx context.Context) (uint64, time.Duration, error) {
 	return c.callUint64(ctx, "eth_blockNumber")
 
+}
+
+// redactURL drops the request URL from an *url.Error, which would otherwise
+// print it in full, API key included, as in
+// `Post "https://host/KEY": dial tcp: ...`. The underlying error, such as
+// context.DeadlineExceeded, is kept for errors.Is.
+func redactURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("%s request failed: %w", urlErr.Op, urlErr.Err)
+	}
+	return err
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"time"
 
@@ -43,6 +44,12 @@ When output is redirected to a file or pipe, or with --output list, each
 round is printed below the previous one instead, with its time, a summary
 and the RPCs whose status changed.
 
+Webhooks listed in the config file get an alert whenever an RPC's status
+changes, and after the first round for every RPC that is not healthy. Set
+alert_confirm_rounds in the config file to alert only on a status that
+holds for that many rounds, and alert_repeat_interval to repeat the alert
+while an RPC stays unhealthy.
+
 With --metrics-addr, watch also serves the latest round's results as
 Prometheus metrics at http://ADDR/metrics. Metrics are labelled with RPC
 names, never URLs.
@@ -76,6 +83,9 @@ type watcher struct {
 
 	// color colors statuses in live mode.
 	color bool
+
+	// webhookClient sends alerts. nil means http.DefaultClient.
+	webhookClient *http.Client
 }
 
 func newWatchCmd(checkRPC RPCCheckFunc) *cobra.Command {
@@ -150,6 +160,7 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 	}
 
 	view := w.newView(opts, plan, stdout)
+	alerts := newAlertTracker(len(plan.rpcs), plan.alertConfirmRounds, plan.alertRepeatInterval)
 
 	var last *roundReport
 	var nextStart time.Time
@@ -179,6 +190,25 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 			metrics.record(start, report)
 		}
 
+		if len(plan.webhooks) > 0 {
+			if changes := alerts.update(plan, start, report); len(changes) > 0 {
+				event := newAlertEvent(round, start, report, changes)
+				results := sendAlerts(ctx, w.client(), plan.webhooks, event)
+
+				// Requests cancelled by Ctrl+C would show as failures.
+				if ctx.Err() != nil {
+					last = &report
+					break
+				}
+
+				view.alerted(start, results)
+
+				if metrics != nil {
+					metrics.recordAlerts(results)
+				}
+			}
+		}
+
 		last = &report
 	}
 
@@ -196,6 +226,14 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 	}
 
 	return nil
+}
+
+// client returns the HTTP client for webhooks.
+func (w watcher) client() *http.Client {
+	if w.webhookClient != nil {
+		return w.webhookClient
+	}
+	return http.DefaultClient
 }
 
 // newView picks how rounds are shown: a table redrawn in place on a

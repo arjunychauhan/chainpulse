@@ -185,6 +185,12 @@ type checkPlan struct {
 	timeout   time.Duration
 	threshold uint64
 
+	// webhooks receive alerts from watch, as alertConfirmRounds and
+	// alertRepeatInterval direct. check does not use them.
+	webhooks            []config.WebhookConfig
+	alertConfirmRounds  int
+	alertRepeatInterval time.Duration
+
 	// single reports whether the plan came from --rpc. Single-RPC checks
 	// have nothing to compare against, so they skip lag analysis.
 	single bool
@@ -207,6 +213,10 @@ func resolvePlan(opts checkOptions, stderr io.Writer) (checkPlan, error) {
 			rpcs:      cfg.RPCs,
 			timeout:   cfg.Timeout,
 			threshold: cfg.BlockLagThreshold,
+			webhooks:  cfg.Webhooks,
+
+			alertConfirmRounds:  cfg.AlertConfirmRounds,
+			alertRepeatInterval: cfg.AlertRepeatInterval,
 		}, nil
 	}
 

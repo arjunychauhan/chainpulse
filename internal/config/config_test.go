@@ -397,3 +397,147 @@ func TestValidateRPCURL(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_Webhooks(t *testing.T) {
+	cfg, err := Parse([]byte(`
+rpcs:
+  - name: eth
+    url: https://rpc.example.com
+webhooks:
+  - name: generic
+    url: https://hooks.example.com/a
+  - name: " ops "
+    url: " https://hooks.slack.com/services/x "
+    format: Slack
+  - name: chat
+    url: https://discord.com/api/webhooks/1/x
+    format: discord
+`))
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+
+	want := []WebhookConfig{
+		{Name: "generic", URL: "https://hooks.example.com/a", Format: WebhookJSON},
+		{Name: "ops", URL: "https://hooks.slack.com/services/x", Format: WebhookSlack},
+		{Name: "chat", URL: "https://discord.com/api/webhooks/1/x", Format: WebhookDiscord},
+	}
+
+	if len(cfg.Webhooks) != len(want) {
+		t.Fatalf("got %d webhooks, want %d", len(cfg.Webhooks), len(want))
+	}
+
+	for i := range want {
+		if cfg.Webhooks[i] != want[i] {
+			t.Errorf("webhooks[%d] = %+v, want %+v", i, cfg.Webhooks[i], want[i])
+		}
+	}
+}
+
+func TestParse_NoWebhooks(t *testing.T) {
+	cfg, err := Parse([]byte("rpcs:\n  - name: eth\n    url: https://rpc.example.com\n"))
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+
+	if len(cfg.Webhooks) != 0 {
+		t.Errorf("expected no webhooks, got %+v", cfg.Webhooks)
+	}
+}
+
+func TestParse_WebhookErrors(t *testing.T) {
+	const secret = "s3cr3t-hook-token"
+
+	_, err := Parse([]byte(`
+rpcs:
+  - name: eth
+    url: https://rpc.example.com
+webhooks:
+  - url: https://hooks.example.com/a
+  - name: ops
+  - name: ops
+    url: "ftp://hooks.example.com/` + secret + `"
+  - name: pager
+    url: https://hooks.example.com/b
+    format: teams
+`))
+
+	var vErr *ValidationError
+	if !errors.As(err, &vErr) {
+		t.Fatalf("expected *ValidationError, got %v", err)
+	}
+
+	msg := err.Error()
+	for _, want := range []string{
+		"webhooks[0]: name is required",
+		"webhooks[1] (ops): url is required",
+		"webhooks[2] (ops): duplicate name, also used by webhooks[1]",
+		`webhooks[2] (ops): url must use http or https, got "ftp"`,
+		`webhooks[3] (pager): format must be json, slack or discord, got "teams"`,
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error missing %q:\n%s", want, msg)
+		}
+	}
+
+	if len(vErr.Problems) != 5 {
+		t.Errorf("got %d problems, want 5:\n%s", len(vErr.Problems), msg)
+	}
+
+	if strings.Contains(msg, secret) {
+		t.Errorf("error leaks the webhook URL:\n%s", msg)
+	}
+}
+
+func TestParse_WebhookWrongType(t *testing.T) {
+	_, err := Parse([]byte("rpcs:\n  - name: eth\n    url: https://rpc.example.com\nwebhooks: yes\n"))
+	if err == nil || !strings.Contains(err.Error(), "expected a list of webhooks") {
+		t.Errorf("error = %v, want it to mention a list of webhooks", err)
+	}
+}
+
+func TestParse_AlertSettings(t *testing.T) {
+	const rpcs = "rpcs:\n  - name: eth\n    url: https://rpc.example.com\n"
+
+	cfg, err := Parse([]byte(rpcs))
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+	if cfg.AlertConfirmRounds != 1 || cfg.AlertRepeatInterval != 0 {
+		t.Errorf("defaults = %d, %v; want 1, 0", cfg.AlertConfirmRounds, cfg.AlertRepeatInterval)
+	}
+
+	cfg, err = Parse([]byte(rpcs + "alert_confirm_rounds: 3\nalert_repeat_interval: 30m\n"))
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+	if cfg.AlertConfirmRounds != 3 || cfg.AlertRepeatInterval != 30*time.Minute {
+		t.Errorf("got %d, %v; want 3, 30m", cfg.AlertConfirmRounds, cfg.AlertRepeatInterval)
+	}
+
+	cfg, err = Parse([]byte(rpcs + "alert_repeat_interval: 0s\n"))
+	if err != nil || cfg.AlertRepeatInterval != 0 {
+		t.Errorf("explicit 0s: got %v, err %v", cfg, err)
+	}
+
+	tests := []struct {
+		yaml string
+		want string
+	}{
+		{"alert_confirm_rounds: 0\n", "alert_confirm_rounds must be between 1 and 100, got 0"},
+		{"alert_confirm_rounds: 101\n", "alert_confirm_rounds must be between 1 and 100, got 101"},
+		{"alert_confirm_rounds: -2\n", "alert_confirm_rounds must be between 1 and 100, got -2"},
+		{"alert_confirm_rounds: two\n", `alert_confirm_rounds must be a whole number of rounds, got "two"`},
+		{"alert_confirm_rounds: 1.5\n", `alert_confirm_rounds must be a whole number of rounds, got "1.5"`},
+		{"alert_repeat_interval: 30\n", `"30" is not a valid duration`},
+		{"alert_repeat_interval: 30s\n", "alert_repeat_interval must be 0 (off) or at least 1m0s, got 30s"},
+		{"alert_repeat_interval: -5m\n", "alert_repeat_interval must not be negative"},
+	}
+
+	for _, tt := range tests {
+		_, err := Parse([]byte(rpcs + tt.yaml))
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%q: error = %v, want it to contain %q", tt.yaml, err, tt.want)
+		}
+	}
+}

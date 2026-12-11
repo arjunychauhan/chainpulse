@@ -315,6 +315,7 @@ func TestWatchHelp(t *testing.T) {
 				`--output format`,
 				`(default table)`,
 				"--metrics-addr string",
+				"Webhooks listed in the config file",
 				"Ctrl+C",
 				"Exit code 0",
 			)

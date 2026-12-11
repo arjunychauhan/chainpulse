@@ -15,6 +15,10 @@ type roundView interface {
 	// show is called after a round that started at start completes.
 	show(round int, start time.Time, report roundReport)
 
+	// alerted is called after alerts for the round that started at start
+	// were sent.
+	alerted(start time.Time, results []alertResult)
+
 	// stopped is called when Ctrl+C ends watch.
 	stopped()
 }
@@ -31,6 +35,10 @@ type appendView struct {
 func (v *appendView) checking(int) {}
 
 func (v *appendView) stopped() {}
+
+func (v *appendView) alerted(_ time.Time, results []alertResult) {
+	fmt.Fprintf(v.w, "Alert: %s\n", describeAlertResults(results))
+}
 
 func (v *appendView) show(round int, start time.Time, report roundReport) {
 	if round > 1 {
@@ -70,6 +78,9 @@ type liveView struct {
 
 	// state is shown in the title line, such as "checking round 3".
 	state string
+
+	// lastAlert describes the most recent alert, if any.
+	lastAlert string
 }
 
 func newLiveView(w io.Writer, plan checkPlan, source string, interval time.Duration, color bool) *liveView {
@@ -111,6 +122,11 @@ func (v *liveView) show(round int, start time.Time, report roundReport) {
 	v.draw()
 }
 
+func (v *liveView) alerted(start time.Time, results []alertResult) {
+	v.lastAlert = fmt.Sprintf("%s  round %d  %s", start.Format(time.TimeOnly), v.round, describeAlertResults(results))
+	v.draw()
+}
+
 func (v *liveView) stopped() {
 	v.state = "stopped"
 	v.draw()
@@ -131,6 +147,10 @@ func (v *liveView) draw() {
 	printTable(&b, v.plan, *v.report, v.color)
 	fmt.Fprintln(&b)
 	printSummary(&b, *v.report)
+
+	if v.lastAlert != "" {
+		fmt.Fprintf(&b, "\nLast alert:\n  %s\n", v.lastAlert)
+	}
 
 	if len(v.changes) > 0 {
 		fmt.Fprintln(&b, "\nRecent changes:")
