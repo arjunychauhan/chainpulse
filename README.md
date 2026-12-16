@@ -12,6 +12,7 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 - **Configurable lag threshold** — set the maximum acceptable block lag, defaulting to 3 blocks.
 - **Continuous monitoring** — `chainpulse watch` re-runs the checks on an interval and updates a live, colored table in place, with a list of recent status changes.
 - **Prometheus metrics** — `chainpulse watch --metrics-addr :9184` serves the latest results at `/metrics` for Prometheus to scrape.
+- **REST API** — `chainpulse watch --api-addr 127.0.0.1:8080` serves the latest results as JSON.
 - **Webhook alerts** — `watch` posts to Slack, Discord or any JSON webhook when an RPC's status changes.
 - **Table or list output** — `--output table` for one row per RPC, `--output list` for full detail.
 - **Latency measurement** — measure chain ID and block number request latency.
@@ -225,6 +226,7 @@ It accepts every `check` flag (`--rpc`, `--config`, `--timeout`, `--output`, wit
 | `--count`        | Number of rounds to run; `0` runs until interrupted            | `0`     |
 | `--output`       | Output format: `table` or `list`                               | `table` |
 | `--metrics-addr` | Serve Prometheus metrics at this address, such as `:9184`      | off     |
+| `--api-addr`     | Serve the JSON REST API at this address, such as `127.0.0.1:8080` | off |
 
 In a terminal, `watch` shows a single table and updates it in place after every round, instead of printing a new table each time:
 
@@ -380,6 +382,49 @@ An example alert for an endpoint that has not been healthy for five minutes:
 
 `:9184` listens on every network interface; use `127.0.0.1:9184` to accept scrapes from the local machine only. If the address cannot be used, `watch` exits with an error before running any checks.
 
+### REST API
+
+With `--api-addr`, `watch` serves the results of the latest completed round as JSON:
+
+```bash
+go run ./cmd/chainpulse watch --config chainpulse.yaml --api-addr 127.0.0.1:8080
+curl http://127.0.0.1:8080/api/v1/status
+```
+
+| Endpoint                  | Description                                                          |
+| ------------------------- | -------------------------------------------------------------------- |
+| `GET /api/v1/status`      | Every RPC in the latest round, with a summary                        |
+| `GET /api/v1/rpcs/{name}` | One RPC by its config name, URL-encoded if needed; `404` if unknown  |
+| `GET /healthz`            | `200` while ChainPulse is running, whatever the state of the RPCs    |
+
+```json
+{
+  "round": 12,
+  "checked_at": "2026-12-09T10:05:30Z",
+  "interval_seconds": 30,
+  "healthy": false,
+  "summary": { "healthy": 1, "lagging": 0, "failed": 1 },
+  "rpcs": [
+    {
+      "name": "ethereum",
+      "status": "HEALTHY",
+      "chain_id": 1,
+      "block_number": 21000013,
+      "lag": 0,
+      "latency_ms": 142.318
+    },
+    { "name": "archive", "status": "FAILED", "error": "context deadline exceeded" }
+  ]
+}
+```
+
+`/api/v1/rpcs/{name}` returns the same `round`, `checked_at` and `interval_seconds`, with a single `rpc` object. A failed RPC has an `error` instead of chain, block, lag and latency, and `lag` is left out with `--rpc`.
+
+- Until the first round completes, the `/api/v1` endpoints answer `503`. After that, `/api/v1/status` answers `200` even when RPCs are unhealthy; read `healthy` to tell.
+- Requests never trigger checks; they return the latest round. `checked_at` is when that round started.
+- The API is read-only and has no authentication. RPC URLs are never included, but names, block data and error messages are, so prefer `127.0.0.1` unless the network is trusted. `:8080` listens on every interface.
+- `--api-addr` and `--metrics-addr` can be given the same address to serve both from one port.
+
 ## Block lag detection
 
 ChainPulse groups successful RPC results by chain ID. For each chain, it finds the highest observed block number and calculates each endpoint's lag:
@@ -505,6 +550,8 @@ chainpulse/
 │       ├── version_test.go
 │       ├── alert.go
 │       ├── alert_test.go
+│       ├── api.go
+│       ├── api_test.go
 │       ├── check.go
 │       ├── check_test.go
 │       ├── lag.go
@@ -513,6 +560,7 @@ chainpulse/
 │       ├── metrics_test.go
 │       ├── output.go
 │       ├── output_test.go
+│       ├── server.go
 │       ├── terminal_other.go
 │       ├── terminal_windows.go
 │       ├── view.go
@@ -540,7 +588,7 @@ chainpulse/
 - [x] Continuous RPC health monitoring
 - [x] Prometheus metrics
 - [x] Webhook alerts
-- [ ] REST API
+- [x] REST API
 - [ ] Docker support
 - [x] Production release binaries
 

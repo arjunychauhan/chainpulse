@@ -31,6 +31,10 @@ type watchOptions struct {
 
 	// metricsAddr, if set, is where Prometheus metrics are served.
 	metricsAddr string
+
+	// apiAddr, if set, is where the REST API is served. It may equal
+	// metricsAddr, in which case one server serves both.
+	apiAddr string
 }
 
 const watchLong = `Check EVM RPC endpoints repeatedly until stopped.
@@ -54,6 +58,10 @@ With --metrics-addr, watch also serves the latest round's results as
 Prometheus metrics at http://ADDR/metrics. Metrics are labelled with RPC
 names, never URLs.
 
+With --api-addr, watch also serves the latest round's results as JSON at
+http://ADDR/api/v1/status. The API is read-only and has no authentication.
+It can share an address with --metrics-addr.
+
 A round that takes longer than --interval is followed by the next round at
 once. Press Ctrl+C to stop; a round in progress is cancelled and discarded.
 Use --count to stop after a fixed number of rounds.
@@ -65,7 +73,8 @@ or the command encountered an error.`
 const watchExample = `  chainpulse watch --config chainpulse.yaml
   chainpulse watch --config chainpulse.yaml --interval 1m
   chainpulse watch --rpc https://your-rpc-endpoint --interval 10s --count 6
-  chainpulse watch --config chainpulse.yaml --metrics-addr :9184`
+  chainpulse watch --config chainpulse.yaml --metrics-addr :9184
+  chainpulse watch --config chainpulse.yaml --api-addr 127.0.0.1:8080`
 
 // watcher runs rounds of checks. now and wait are injected so that tests can
 // run without real delays.
@@ -124,6 +133,7 @@ func newWatchCmd(checkRPC RPCCheckFunc) *cobra.Command {
 	flags.DurationVar(&opts.interval, "interval", defaultWatchInterval, "time between the starts of two rounds of checks")
 	flags.IntVar(&opts.count, "count", 0, "number of rounds to run; 0 runs until interrupted")
 	flags.StringVar(&opts.metricsAddr, "metrics-addr", "", `serve Prometheus metrics at this address, such as ":9184"`)
+	flags.StringVar(&opts.apiAddr, "api-addr", "", `serve the JSON REST API at this address, such as "127.0.0.1:8080"`)
 
 	return cmd
 }
@@ -146,17 +156,43 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 	}
 
 	var metrics *metricsStore
+	var api *apiStore
 
 	if opts.metricsAddr != "" {
 		metrics = newMetricsStore(plan)
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", metrics)
 
-		server, err := startMetricsServer(opts.metricsAddr, metrics)
+		shared := opts.apiAddr == opts.metricsAddr
+		if shared {
+			api = newAPIStore(plan, opts.interval)
+			api.register(mux)
+		}
+
+		server, err := startHTTPServer("--metrics-addr", opts.metricsAddr, mux)
 		if err != nil {
 			return err
 		}
 		defer server.shutdown()
 
-		fmt.Fprintln(stderr, "Serving metrics at", server.url())
+		fmt.Fprintln(stderr, "Serving metrics at", server.url("/metrics"))
+		if shared {
+			fmt.Fprintln(stderr, "Serving API at", server.url(apiStatusPath))
+		}
+	}
+
+	if opts.apiAddr != "" && api == nil {
+		api = newAPIStore(plan, opts.interval)
+		mux := http.NewServeMux()
+		api.register(mux)
+
+		server, err := startHTTPServer("--api-addr", opts.apiAddr, mux)
+		if err != nil {
+			return err
+		}
+		defer server.shutdown()
+
+		fmt.Fprintln(stderr, "Serving API at", server.url(apiStatusPath))
 	}
 
 	view := w.newView(opts, plan, stdout)
@@ -188,6 +224,10 @@ func (w watcher) run(ctx context.Context, opts watchOptions, stdout, stderr io.W
 
 		if metrics != nil {
 			metrics.record(start, report)
+		}
+
+		if api != nil {
+			api.record(round, start, report)
 		}
 
 		if len(plan.webhooks) > 0 {
