@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,10 +11,6 @@ import (
 
 // metricsContentType is the Prometheus text exposition format, version 0.0.4.
 const metricsContentType = "text/plain; version=0.0.4; charset=utf-8"
-
-// metricsShutdownTimeout bounds how long watch waits for scrapes in flight
-// when it stops.
-const metricsShutdownTimeout = 5 * time.Second
 
 // metricsStore holds the latest completed round for /metrics. It is safe for
 // concurrent use.
@@ -180,46 +174,4 @@ var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 // quoteLabel quotes a label value as the Prometheus text format requires.
 func quoteLabel(value string) string {
 	return `"` + labelEscaper.Replace(value) + `"`
-}
-
-// metricsServer serves a metricsStore at /metrics.
-type metricsServer struct {
-	server   *http.Server
-	listener net.Listener
-}
-
-// startMetricsServer listens on addr and serves store in the background.
-// Listening happens before it returns, so a bad address is reported at once.
-func startMetricsServer(addr string, store *metricsStore) (*metricsServer, error) {
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("--metrics-addr: %w", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", store)
-
-	server := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	// Serve returns ErrServerClosed after shutdown. Any other error only
-	// stops scrapes; watch's checks and terminal output carry on.
-	go func() { _ = server.Serve(listener) }()
-
-	return &metricsServer{server: server, listener: listener}, nil
-}
-
-// url returns the address scrapers should use.
-func (s *metricsServer) url() string {
-	return "http://" + s.listener.Addr().String() + "/metrics"
-}
-
-// shutdown stops the server, waiting briefly for scrapes in flight.
-func (s *metricsServer) shutdown() {
-	ctx, cancel := context.WithTimeout(context.Background(), metricsShutdownTimeout)
-	defer cancel()
-
-	_ = s.server.Shutdown(ctx)
 }

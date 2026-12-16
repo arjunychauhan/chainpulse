@@ -315,6 +315,7 @@ func TestWatchHelp(t *testing.T) {
 				`--output format`,
 				`(default table)`,
 				"--metrics-addr string",
+				"--api-addr string",
 				"Webhooks listed in the config file",
 				"Ctrl+C",
 				"Exit code 0",
@@ -382,6 +383,11 @@ func TestWatchFlagErrors(t *testing.T) {
 			name:    "invalid metrics address",
 			args:    []string{"watch", "--rpc", "https://example.com", "--metrics-addr", "not-an-address"},
 			wantErr: "--metrics-addr:",
+		},
+		{
+			name:    "invalid API address",
+			args:    []string{"watch", "--rpc", "https://example.com", "--api-addr", "not-an-address"},
+			wantErr: "--api-addr:",
 		},
 	}
 

@@ -1,6 +1,6 @@
 ---
 name: chainpulse
-description: Work on the ChainPulse Go CLI (EVM RPC health, latency and block-lag checker). Use when changing, testing, building or running chainpulse — the check/watch/version commands, live table output, Prometheus metrics, webhook alerts, chainpulse.yaml config, lag analysis, the internal/rpc client, or anything that must pass the repo's CI (gofmt, go mod tidy, vet, test, race, build).
+description: Work on the ChainPulse Go CLI (EVM RPC health, latency and block-lag checker). Use when changing, testing, building or running chainpulse — the check/watch/version commands, live table output, Prometheus metrics, REST API, webhook alerts, chainpulse.yaml config, lag analysis, the internal/rpc client, or anything that must pass the repo's CI (gofmt, go mod tidy, vet, test, race, build).
 ---
 
 # ChainPulse
@@ -22,10 +22,12 @@ All commands live in `cmd/chainpulse` (package `main`):
 - `check.go` — `check` command; shared target flags (`--rpc`/`--config`/`--timeout`, via `addTargetFlags`); `resolvePlan` (validated `checkPlan`: RPCs, timeout, threshold, webhooks, alert settings); `runRound` (one concurrent round → `roundReport` with results, lags and statuses in config order).
 - `lag.go` — groups successful results by chain ID; `lag = highest observed block - endpoint block`; `lag > threshold` → `LAGGING`.
 - `output.go` — `--output table|list` (`outputFormat` is a pflag value) and `printTable` (tabwriter; errors listed below the table; optional status colors).
-- `watch.go` — `watch` command: `--interval` (≥1s, measured start to start), `--count`, `--metrics-addr`, `--output` (default `table`). `watcher` has injectable `checkRPC`, `now` and `wait` so tests run without real delays.
+- `watch.go` — `watch` command: `--interval` (≥1s, measured start to start), `--count`, `--metrics-addr`, `--api-addr`, `--output` (default `table`). `watcher` has injectable `checkRPC`, `now` and `wait` so tests run without real delays.
 - `view.go` — how rounds are shown: `appendView` (each round below the last: logs, pipes, `--output list`) or `liveView` (one table redrawn in place with ANSI cursor-up, plus recent changes and last alert). `liveScreen` does the redraw.
 - `terminal_windows.go` / `terminal_other.go` — `ansiTerminal(f)`: live mode only on a real terminal. Windows turns on VT processing through `SetConsoleMode` (syscall, no x/sys dependency). `NO_COLOR` disables colors.
-- `metrics.go` — hand-written Prometheus text format at `/metrics` (`metricsStore`, `startMetricsServer`).
+- `metrics.go` — hand-written Prometheus text format at `/metrics` (`metricsStore`).
+- `api.go` — read-only JSON REST API for `--api-addr` (`apiStore`): `/api/v1/status`, `/api/v1/rpcs/{name}`, `/healthz`.
+- `server.go` — `startHTTPServer`, used by metrics and the API; equal `--metrics-addr` and `--api-addr` share one server.
 - `alert.go` — webhook alerts: `alertTracker` (confirmation rounds, reminders, change detection), payload formats (`json`, `slack`, `discord`), `sendAlerts` (concurrent, 10s timeout, no retries).
 - `internal/config` — YAML loading and validation (`gopkg.in/yaml.v3`, `KnownFields`); reports every problem at once as a `*ValidationError`.
 - `internal/rpc` — context-aware JSON-RPC client (`eth_chainId`, `eth_blockNumber`).
@@ -35,7 +37,7 @@ All commands live in `cmd/chainpulse` (package `main`):
 - Statuses: `HEALTHY`, `LAGGING`, `FAILED`. Failed RPCs are excluded from the lag reference. Single-RPC mode (`--rpc`) has no lag analysis.
 - Exit codes: `0` only when every RPC is healthy (for `watch`: in the last completed round); `1` for any failure, lag, command error, or `watch` stopped before any round completed. Scripts and CI depend on this.
 - Config: `timeout` defaults to `10s`, must have a unit, be > 0 and ≤ `10m`; `block_lag_threshold` defaults to `3`, and an explicit `0` must stay distinct from "unset"; `rpcs` non-empty, each with a unique, non-empty `name` and an http(s) `url`; `webhooks[]` need a unique `name`, an http(s) `url` and `format` `json` (default), `slack` or `discord`; `alert_confirm_rounds` 1–100 (default 1); `alert_repeat_interval` 0 (off) or ≥ `1m`. Unknown keys are rejected.
-- **URLs are secrets.** RPC and webhook URLs often carry API keys or tokens. They must never appear in errors, terminal output, metrics labels or alert payloads. `internal/rpc` strips the URL from `*url.Error` (`redactURL`); validation errors name the field, not the value. Labels and titles use RPC names, and `--rpc` mode shows `--rpc`, not the URL. Add a leak test for any new error path.
+- **URLs are secrets.** RPC and webhook URLs often carry API keys or tokens. They must never appear in errors, terminal output, metrics labels, API responses or alert payloads. `internal/rpc` strips the URL from `*url.Error` (`redactURL`); validation errors name the field, not the value. Labels and titles use RPC names, and `--rpc` mode shows `--rpc`, not the URL. Add a leak test for any new error path.
 - Alerts compare against the status last alerted on, not the previous round. A first HEALTHY status is recorded without an alert or confirmation. `check` never alerts.
 - Live mode is only for terminals: redirected output must stay plain appended text, with no escape codes.
 - Different chain IDs are analyzed separately. The highest observed block is a reference, not the canonical head (no quorum). Don't claim otherwise in docs or output.

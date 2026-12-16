@@ -46,8 +46,8 @@ type alertChange struct {
 	Error       string  `json:"error,omitempty"`
 }
 
-// alertSummary counts the RPCs with each status.
-type alertSummary struct {
+// statusSummary counts the RPCs with each status.
+type statusSummary struct {
 	Healthy int `json:"healthy"`
 	Lagging int `json:"lagging"`
 	Failed  int `json:"failed"`
@@ -58,7 +58,7 @@ type alertEvent struct {
 	Source  string        `json:"source"`
 	Time    time.Time     `json:"time"`
 	Round   int           `json:"round"`
-	Summary alertSummary  `json:"summary"`
+	Summary statusSummary `json:"summary"`
 	Changes []alertChange `json:"changes"`
 }
 
@@ -181,8 +181,9 @@ func fillAlertDetails(change *alertChange, i int, report roundReport) {
 	}
 }
 
-func newAlertEvent(round int, start time.Time, report roundReport, changes []alertChange) alertEvent {
-	var summary alertSummary
+// summarize counts the RPCs with each status in report.
+func summarize(report roundReport) statusSummary {
+	var summary statusSummary
 	for _, status := range report.statuses {
 		switch status {
 		case StatusHealthy:
@@ -193,12 +194,15 @@ func newAlertEvent(round int, start time.Time, report roundReport, changes []ale
 			summary.Failed++
 		}
 	}
+	return summary
+}
 
+func newAlertEvent(round int, start time.Time, report roundReport, changes []alertChange) alertEvent {
 	return alertEvent{
 		Source:  "chainpulse",
 		Time:    start.UTC(),
 		Round:   round,
-		Summary: summary,
+		Summary: summarize(report),
 		Changes: changes,
 	}
 }
