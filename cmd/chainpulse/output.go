@@ -40,6 +40,15 @@ func (f *outputFormat) Type() string { return "format" }
 func addOutputFlag(cmd *cobra.Command, format *outputFormat, def outputFormat) {
 	*format = def
 	cmd.Flags().Var(format, "output", `output format: "table" or "list"`)
+
+	// This fails only for a flag that does not exist.
+	_ = cmd.RegisterFlagCompletionFunc("output", cobra.FixedCompletions(
+		[]cobra.Completion{
+			cobra.CompletionWithDesc(string(outputTable), "one row per RPC"),
+			cobra.CompletionWithDesc(string(outputList), "full detail per RPC"),
+		},
+		cobra.ShellCompDirectiveNoFileComp,
+	))
 }
 
 // printRound writes every result in the round, in plan order.

@@ -1,0 +1,21 @@
+# Runs "chainpulse watch" with ./chainpulse.yaml, serving Prometheus metrics
+# and the REST API on http://127.0.0.1:9184.
+services:
+  chainpulse:
+    build: .
+    image: chainpulse
+    command:
+      - watch
+      - --config=/etc/chainpulse/chainpulse.yaml
+      - --interval=30s
+      - --metrics-addr=:9184
+      - --api-addr=:9184
+    volumes:
+      - ./chainpulse.yaml:/etc/chainpulse/chainpulse.yaml:ro
+    ports:
+      # Local only: neither endpoint has authentication.
+      - "127.0.0.1:9184:9184"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

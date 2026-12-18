@@ -47,3 +47,17 @@ jobs:
 
       - name: Build CLI
         run: go build -o chainpulse ./cmd/chainpulse
+
+  docker:
+    name: Build Docker image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build --build-arg VERSION=ci -t chainpulse .
+
+      - name: Run image
+        run: test "$(docker run --rm chainpulse version)" = "ChainPulse ci"

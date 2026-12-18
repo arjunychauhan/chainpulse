@@ -1,0 +1,8 @@
+# Send only what the build needs. Config files can hold API keys and must not
+# end up in the build context or an image layer.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+**/*_test.go

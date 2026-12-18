@@ -57,11 +57,43 @@ func TestRootHelp(t *testing.T) {
 	}
 }
 
-func TestRootHelpDoesNotListCompletion(t *testing.T) {
-	_, stdout, _ := runCLI(t, noRPCCalls(t), "--help")
+func TestCompletionScripts(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
+		t.Run(shell, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, noRPCCalls(t), "completion", shell)
 
-	if strings.Contains(stdout, "completion") {
-		t.Errorf("completion command should be disabled:\n%s", stdout)
+			if code != 0 || stderr != "" {
+				t.Errorf("exit code = %d, stderr %q", code, stderr)
+			}
+			assertContains(t, stdout, "for chainpulse", "__complete")
+		})
+	}
+}
+
+func TestCompletionSuggestions(t *testing.T) {
+	// The last line is the directive: 4 means no file names, 8 means only
+	// files with the listed extensions.
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"commands", []string{""}, []string{"check\t", "watch\t", "version\t", "completion\t", ":4\n"}},
+		{"output values", []string{"watch", "--output", ""}, []string{"table\t", "list\t", ":4\n"}},
+		{"config files", []string{"check", "--config", ""}, []string{"yaml\nyml\n:8\n"}},
+		{"no files for rpc", []string{"check", "--rpc", ""}, []string{":4\n"}},
+		{"no files as arguments", []string{"version", ""}, []string{":4\n"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, _ := runCLI(t, noRPCCalls(t), append([]string{"__complete"}, tt.args...)...)
+
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0", code)
+			}
+			assertContains(t, stdout, tt.want...)
+		})
 	}
 }
 

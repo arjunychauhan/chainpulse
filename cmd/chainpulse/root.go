@@ -59,8 +59,9 @@ func newRootCmd(checkRPC RPCCheckFunc) *cobra.Command {
 
 	root.SetVersionTemplate("ChainPulse {{.Version}}\n")
 
-	// Shell completion is planned for a later phase.
-	root.CompletionOptions.DisableDefaultCmd = true
+	// Cobra adds the completion command. Suggest files only where a flag
+	// asks for them: no command takes file arguments.
+	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 
 	root.AddCommand(
 		newCheckCmd(checkRPC),

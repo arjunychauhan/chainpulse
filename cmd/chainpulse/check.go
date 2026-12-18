@@ -137,6 +137,9 @@ func addTargetFlags(cmd *cobra.Command, opts *checkOptions) {
 	flags.StringVar(&opts.configPath, "config", "", "path to a ChainPulse YAML config file")
 	flags.DurationVar(&opts.timeout, "timeout", config.DefaultTimeout, "RPC request timeout when using --rpc")
 
+	// This fails only for a flag that does not exist.
+	_ = cmd.MarkFlagFilename("config", "yaml", "yml")
+
 	cmd.MarkFlagsOneRequired("rpc", "config")
 	cmd.MarkFlagsMutuallyExclusive("rpc", "config")
 }
