@@ -1,0 +1,71 @@
+name: Docker image
+
+# Publishes the image for a release tag to the GitHub Container Registry. The
+# Release workflow calls this; run it by hand to publish an existing tag.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to publish
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish, such as v0.6.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish Docker image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    env:
+      TAG: ${{ inputs.tag }}
+      IMAGE: ghcr.io/${{ github.repository }}
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Log in to the GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push
+        run: |
+          tags=(--tag "$IMAGE:$TAG")
+
+          # Only the highest stable version is "latest", so publishing an
+          # older tag or a pre-release such as v1.0.0-rc.1 does not move it.
+          newest="$(git tag --list 'v*' | grep -v -- - | sort -V | tail -n 1)"
+          if [ "$TAG" = "$newest" ]; then
+            tags+=(--tag "$IMAGE:latest")
+          fi
+
+          # The default builder cannot push more than one platform.
+          docker buildx create --use
+
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$TAG" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.version="$TAG" \
+            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=EVM RPC monitoring CLI" \
+            "${tags[@]}" \
+            --push .
+
+      - name: Check the published image
+        run: test "$(docker run --rm "$IMAGE:$TAG" version)" = "ChainPulse $TAG"
