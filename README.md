@@ -14,6 +14,8 @@ ChainPulse checks RPC availability, chain IDs, block heights, response latency, 
 - **Prometheus metrics** — `chainpulse watch --metrics-addr :9184` serves the latest results at `/metrics` for Prometheus to scrape.
 - **REST API** — `chainpulse watch --api-addr 127.0.0.1:8080` serves the latest results as JSON.
 - **Webhook alerts** — `watch` posts to Slack, Discord or any JSON webhook when an RPC's status changes.
+- **Docker support** — a small, non-root image and a ready-to-use `compose.yaml`.
+- **Shell completion** — for Bash, Zsh, fish and PowerShell.
 - **Table or list output** — `--output table` for one row per RPC, `--output list` for full detail.
 - **Latency measurement** — measure chain ID and block number request latency.
 - **Timeout support** — use context-aware RPC requests with configurable timeouts.
@@ -77,6 +79,57 @@ go build -o chainpulse ./cmd/chainpulse
 
 A locally built executable reports `ChainPulse dev` unless a version is injected through linker flags.
 
+### Option 3: Docker
+
+Build the image from a clone of the repository; there is no published image yet:
+
+```bash
+docker build -t chainpulse .
+docker run --rm chainpulse check --rpc https://your-rpc-endpoint
+```
+
+To use a config file, mount it into the container. This example is for Bash; in PowerShell, put it on one line:
+
+```bash
+docker run --rm -it \
+  -v "$PWD/chainpulse.yaml:/etc/chainpulse/chainpulse.yaml:ro" \
+  chainpulse watch --config /etc/chainpulse/chainpulse.yaml
+```
+
+`-it` gives `watch` a terminal, so it updates the table in place. Without it, rounds are appended, which suits `docker logs`.
+
+To keep ChainPulse running in the background with the `chainpulse.yaml` in the current directory, use Compose:
+
+```bash
+docker compose up -d --build
+docker compose logs -f
+docker compose down
+```
+
+[`compose.yaml`](compose.yaml) serves both Prometheus metrics and the REST API at `http://127.0.0.1:9184`.
+
+- The image contains only the binary and CA certificates, with no shell. It runs as UID `65532`, so on Linux the mounted config file must be readable by that user.
+- Config files are never copied into the image, because they can contain API keys.
+- Inside a container, `127.0.0.1` is the container itself. Use `--metrics-addr :9184` or `--api-addr :9184` there, and limit access where you publish the port, as `compose.yaml` does.
+- To check a node running on the host with Docker Desktop, use `http://host.docker.internal:8545` rather than `localhost`.
+- To set the version that `chainpulse version` reports, add `--build-arg VERSION=v0.5.0` to `docker build`.
+
+### Shell completion
+
+`chainpulse completion SHELL` prints a completion script for commands, flags, `--output` values and YAML config files. `chainpulse` must be on your `PATH`. To load it in the current session:
+
+```bash
+source <(chainpulse completion bash)     # Bash; needs the bash-completion package
+source <(chainpulse completion zsh)      # Zsh
+chainpulse completion fish | source      # fish
+```
+
+```powershell
+chainpulse completion powershell | Out-String | Invoke-Expression
+```
+
+To load it in every session, add that line to your shell's startup file (`$PROFILE` in PowerShell). `chainpulse completion SHELL --help` has more options.
+
 ## Usage
 
 ### Commands
@@ -85,6 +138,7 @@ A locally built executable reports `ChainPulse dev` unless a version is injected
 | -------------------------- | ------------------------------------------- |
 | `chainpulse check [flags]` | Check one or more EVM RPC endpoints         |
 | `chainpulse watch [flags]` | Check EVM RPC endpoints repeatedly until stopped |
+| `chainpulse completion SHELL` | Print a completion script for `bash`, `zsh`, `fish` or `powershell` |
 | `chainpulse version`       | Print the ChainPulse version (also `--version`, `-v`) |
 | `chainpulse help`          | Show the help message (also `--help`, `-h`) |
 
@@ -514,6 +568,7 @@ The **CI** workflow (`.github/workflows/ci.yml`) runs on pushes and pull request
 4. `go test ./...`
 5. `go test -race ./...`
 6. `go build ./cmd/chainpulse`
+7. The Docker image builds and runs.
 
 Run the same checks locally before opening a pull request:
 
@@ -574,7 +629,10 @@ chainpulse/
 │   └── rpc/
 │       ├── client.go
 │       └── client_test.go
+├── .dockerignore
 ├── chainpulse.yaml
+├── compose.yaml
+├── Dockerfile
 ├── go.mod
 ├── go.sum
 └── README.md
@@ -589,7 +647,8 @@ chainpulse/
 - [x] Prometheus metrics
 - [x] Webhook alerts
 - [x] REST API
-- [ ] Docker support
+- [x] Docker support
+- [x] Shell completion
 - [x] Production release binaries
 
 ## Why ChainPulse?

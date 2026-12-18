@@ -1,6 +1,6 @@
 ---
 name: chainpulse
-description: Work on the ChainPulse Go CLI (EVM RPC health, latency and block-lag checker). Use when changing, testing, building or running chainpulse — the check/watch/version commands, live table output, Prometheus metrics, REST API, webhook alerts, chainpulse.yaml config, lag analysis, the internal/rpc client, or anything that must pass the repo's CI (gofmt, go mod tidy, vet, test, race, build).
+description: Work on the ChainPulse Go CLI (EVM RPC health, latency and block-lag checker). Use when changing, testing, building or running chainpulse — the check/watch/version commands, live table output, Prometheus metrics, REST API, webhook alerts, shell completion, Docker image and compose.yaml, chainpulse.yaml config, lag analysis, the internal/rpc client, or anything that must pass the repo's CI (gofmt, go mod tidy, vet, test, race, build).
 ---
 
 # ChainPulse
@@ -29,8 +29,14 @@ All commands live in `cmd/chainpulse` (package `main`):
 - `api.go` — read-only JSON REST API for `--api-addr` (`apiStore`): `/api/v1/status`, `/api/v1/rpcs/{name}`, `/healthz`.
 - `server.go` — `startHTTPServer`, used by metrics and the API; equal `--metrics-addr` and `--api-addr` share one server.
 - `alert.go` — webhook alerts: `alertTracker` (confirmation rounds, reminders, change detection), payload formats (`json`, `slack`, `discord`), `sendAlerts` (concurrent, 10s timeout, no retries).
+- Shell completion is Cobra's `completion` command. Files are suggested only for `--config`; test suggestions by running `__complete` (`TestCompletionSuggestions`).
 - `internal/config` — YAML loading and validation (`gopkg.in/yaml.v3`, `KnownFields`); reports every problem at once as a `*ValidationError`.
 - `internal/rpc` — context-aware JSON-RPC client (`eth_chainId`, `eth_blockNumber`).
+
+In the repository root:
+
+- `Dockerfile` — multi-stage, cross-compiled, distroless and non-root. `.dockerignore` is an allowlist, so config files with API keys never enter the build context; add new source directories to both files.
+- `compose.yaml` — runs `watch` with metrics and the API on `127.0.0.1:9184`.
 
 ## Behaviour to preserve
 
@@ -53,12 +59,13 @@ go vet ./...
 go test ./...
 go test -race ./...
 go build -o chainpulse ./cmd/chainpulse
+docker build -t chainpulse .             # needs Docker running
 ```
 
 Windows notes for this checkout:
 
 - `core.autocrlf=true`, so working files have CRLF and `gofmt -l` lists every file. Check LF content instead: `tr -d '\r' < FILE | gofmt -l`. CI on Linux sees LF.
-- `-race` needs cgo and gcc, which this machine doesn't have. CI runs it.
+- `-race` needs cgo and gcc, which this machine doesn't have. With Docker running, use `docker run --rm -v "C:/code/chainpulse:/src:ro" -w /src golang:1.27 go test -race ./...` (in Git Bash, set `MSYS_NO_PATHCONV=1` first). CI runs it too.
 - Vet the other platforms too, because of the build-tagged terminal files: `GOOS=linux go vet ./...` and `GOOS=darwin go vet ./...`.
 - `httptest` handlers that block on `r.Context().Done()` can hang `server.Close()` on Windows. Also release them with a channel that the test closes.
 
