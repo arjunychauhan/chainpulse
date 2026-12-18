@@ -36,6 +36,7 @@ All commands live in `cmd/chainpulse` (package `main`):
 In the repository root:
 
 - `Dockerfile` — multi-stage, cross-compiled, distroless and non-root. `.dockerignore` is an allowlist, so config files with API keys never enter the build context; add new source directories to both files.
+- `.github/workflows/docker.yml` — publishes the multi-platform image to `ghcr.io/arjunychauhan/chainpulse` with the workflow's own token; called by `release.yml` after a release, or run by hand for an existing tag.
 - `compose.yaml` — runs `watch` with metrics and the API on `127.0.0.1:9184`.
 
 ## Behaviour to preserve

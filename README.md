@@ -81,24 +81,27 @@ A locally built executable reports `ChainPulse dev` unless a version is injected
 
 ### Option 3: Docker
 
-Build the image from a clone of the repository; there is no published image yet:
+Images for linux/amd64 and linux/arm64 are published to the GitHub Container Registry from v0.6.0 on. No login is needed:
 
 ```bash
-docker build -t chainpulse .
-docker run --rm chainpulse check --rpc https://your-rpc-endpoint
+docker run --rm ghcr.io/arjunychauhan/chainpulse:v0.6.0 check --rpc https://your-rpc-endpoint
 ```
+
+The `latest` tag is the newest stable release.
 
 To use a config file, mount it into the container. This example is for Bash; in PowerShell, put it on one line:
 
 ```bash
 docker run --rm -it \
   -v "$PWD/chainpulse.yaml:/etc/chainpulse/chainpulse.yaml:ro" \
-  chainpulse watch --config /etc/chainpulse/chainpulse.yaml
+  ghcr.io/arjunychauhan/chainpulse:v0.6.0 watch --config /etc/chainpulse/chainpulse.yaml
 ```
 
 `-it` gives `watch` a terminal, so it updates the table in place. Without it, rounds are appended, which suits `docker logs`.
 
-To keep ChainPulse running in the background with the `chainpulse.yaml` in the current directory, use Compose:
+To build the image yourself, run `docker build -t chainpulse .` in a clone of the repository.
+
+To keep ChainPulse running in the background, use Compose from a clone. It builds the image and uses the `chainpulse.yaml` in the current directory:
 
 ```bash
 docker compose up -d --build
@@ -581,7 +584,7 @@ go test -race ./...
 go build -o chainpulse ./cmd/chainpulse
 ```
 
-The **Release** workflow (`.github/workflows/release.yml`) runs when a `v*` tag is pushed. It tests the code, builds binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, and windows/amd64 with the tag injected as the version, generates `SHA256SUMS`, and publishes a GitHub release with generated notes.
+The **Release** workflow (`.github/workflows/release.yml`) runs when a `v*` tag is pushed. It tests the code, builds binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, and windows/amd64 with the tag injected as the version, generates `SHA256SUMS`, and publishes a GitHub release with generated notes. It then calls the **Docker image** workflow (`.github/workflows/docker.yml`), which publishes `ghcr.io/arjunychauhan/chainpulse`. To publish the image for an existing tag, run that workflow by hand from the repository's **Actions** tab.
 
 ```bash
 git tag v0.7.0
@@ -595,6 +598,7 @@ chainpulse/
 ├── .github/
 │   └── workflows/
 │       ├── ci.yml
+│       ├── docker.yml
 │       └── release.yml
 ├── cmd/
 │   └── chainpulse/

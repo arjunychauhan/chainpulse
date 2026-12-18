@@ -129,3 +129,14 @@ jobs:
             --verify-tag \
             --generate-notes \
             --title "ChainPulse $VERSION"
+
+  docker:
+    name: Docker image
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ github.ref_name }}
